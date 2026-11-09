@@ -1017,16 +1017,32 @@ static const struct {
 };
 #define CRT_N (sizeof CRT_TAB / sizeof CRT_TAB[0])
 
-static uint32_t g_crt_va[CRT_N], g_crt_base[CRT_N];
+/* A helper can be bound to more than one guest address: msvcr71's import of memcpy and binkw32's
+ * own internal memcpy are both served by crt_memcpy, each with its own module base. A site is one
+ * (address, base, helper) triple; lift_crt_index gives the site of a call target and
+ * lift_crt_call_index runs the helper of that site. */
+#define CRT_SITES 12
+static struct { uint32_t va, base; int16_t idx; } g_crt_sites[CRT_SITES];
+static unsigned g_nsites;
 static uint64_t g_crt_count[CRT_N];
 
 int lift_crt_bind(const char *name, uint32_t va, uint32_t base)
 {
     for (unsigned i = 0; i < CRT_N; i++)
         if (strcmp(CRT_TAB[i].name, name) == 0) {
-            g_crt_va[i] = va;
-            g_crt_base[i] = base;
-            g_crt_count[i] = 0;
+            for (unsigned s = 0; s < g_nsites; s++)
+                if (g_crt_sites[s].va == va) {          /* the same address again: rebind it */
+                    g_crt_sites[s].base = base;
+                    g_crt_sites[s].idx = (int16_t)i;
+                    lift_call_cache_clear();
+                    return (int)i;
+                }
+            if (g_nsites == CRT_SITES)
+                return -1;
+            g_crt_sites[g_nsites].va = va;
+            g_crt_sites[g_nsites].base = base;
+            g_crt_sites[g_nsites].idx = (int16_t)i;
+            g_nsites++;
             lift_call_cache_clear();
             return (int)i;
         }
@@ -1045,32 +1061,29 @@ const char *lift_crt_name(uint32_t i)
     return i < CRT_N ? CRT_TAB[i].name : NULL;
 }
 
-/* The helper bound to target (the first, as lift_crt_call finds it), or -1. */
+/* The site bound to target, or -1. */
 int lift_crt_index(uint32_t target)
 {
-    for (unsigned i = 0; i < CRT_N; i++)
-        if (g_crt_va[i] == target && target)
-            return (int)i;
+    for (unsigned s = 0; s < g_nsites; s++)
+        if (g_crt_sites[s].va == target && target)
+            return (int)s;
     return -1;
 }
 
-/* lift_crt_call for a helper index from lift_crt_index. */
+/* lift_crt_call for a site index from lift_crt_index. */
 int lift_crt_call_index(CPU *c, int i, uint32_t ret)
 {
-    if (!CRT_TAB[i].fn(c, ret, g_crt_base[i]))
+    if (i < 0 || (unsigned)i >= g_nsites)
         return 0;
-    g_crt_count[i]++;
+    int h = g_crt_sites[i].idx;
+    if (!CRT_TAB[h].fn(c, ret, g_crt_sites[i].base))
+        return 0;
+    g_crt_count[h]++;
     return 1;
 }
 
 int lift_crt_call(CPU *c, uint32_t target, uint32_t ret)
 {
-    for (unsigned i = 0; i < CRT_N; i++)
-        if (g_crt_va[i] == target && target) {
-            if (!CRT_TAB[i].fn(c, ret, g_crt_base[i]))
-                return 0;
-            g_crt_count[i]++;
-            return 1;
-        }
-    return 0;
+    int i = lift_crt_index(target);
+    return i >= 0 ? lift_crt_call_index(c, i, ret) : 0;
 }

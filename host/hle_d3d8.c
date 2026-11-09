@@ -1130,6 +1130,9 @@ __attribute__((constructor)) static void build_table(void)
 {
     int n = 0;
     hle_d3d8[n++] = (HleDef){D, "Direct3DCreate8", 1, STDCALL, Direct3DCreate8};
+    /* d3d8.dll exports DebugSetMute undecorated and the driver's thunk at
+     * e2_d3d8_driver_mfc.dll+0x2cce4 pushes the flag, calls and then `pop ecx`: cdecl, one arg. */
+    hle_d3d8[n++] = (HleDef){D, "DebugSetMute", 1, CDECL, Ok};
     for (int i = 0; i < NIFACES; i++)
         for (const Meth *m = g_ifaces[i].m; m->name; m++) {
             HleFn fn = Ok;

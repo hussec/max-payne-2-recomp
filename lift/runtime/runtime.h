@@ -101,7 +101,8 @@ void lift_host_init(void *call_guest, void *hle_cb, uint32_t base, uint32_t stri
 void lift_host_call(CPU *c, uint32_t target, uint32_t ret);
 
 /* Native MSVCRT helpers (crt.c). lift_crt_bind binds the helper called name to the guest address va of its import in
- * a module loaded at base; returns its index, or -1 for a name crt.c does not have. lift_crt_call runs the bound
+ * a module loaded at base; a helper may be bound to several addresses (each with its own base). Returns the helper's
+ * index, or -1 for a name crt.c does not have or when the site table is full. lift_crt_call runs the bound
  * helper of target as a call with return address ret (esp not yet moved) and returns 1, or returns 0 (no helper, or
  * a case it leaves to the guest; nothing changed). lift_crt_counts writes the calls each helper handled, by index,
  * and returns the number of helpers; lift_crt_name gives the name of an index (NULL past the end). */
@@ -112,8 +113,8 @@ int lift_mapped(uint32_t a, uint32_t n);
 /* Import thunk shortcut (runtime.c call_fill): on (default) or off. Off is for comparing against the guest calls. */
 void lift_thunk_shortcut(int on);
 int lift_crt_call(CPU *c, uint32_t target, uint32_t ret);
-int lift_crt_index(uint32_t target);                 /* the helper bound to target, or -1 */
-int lift_crt_call_index(CPU *c, int i, uint32_t ret); /* lift_crt_call for that helper */
+int lift_crt_index(uint32_t target);                 /* the bound site of target, or -1 */
+int lift_crt_call_index(CPU *c, int i, uint32_t ret); /* lift_crt_call for that site */
 /* Call-target cache for lift_call / lift_call_ret / lift_jump (runtime.c, H47): on (default) or off, emptied by
  * lift_call_cache_clear; lift_call_cache_stats writes hits and misses. */
 void lift_call_cache(int on);

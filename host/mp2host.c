@@ -1054,6 +1054,28 @@ void host_write_path(const char *guest, char *out, size_t cap)
 }
 
 /* ---------------------------------------------------------------- LoadLibraryA, GetProcAddress */
+/* Guest routines that are really CRT helpers, bound when their module is loaded. binkw32 keeps
+ * its own memcpy at RVA 0x65b0 (right after the strcmp at 0x6560 and its int3 padding) and reaches
+ * it through a function table it fills at run time: the static inventory does not seed it and the
+ * translator cannot recover every one of its inline jump tables, so the native memcpy serves it.
+ * The prologue check keeps a different binkw32 from being handed the wrong routine. */
+static void bind_module_helpers(Module *m)
+{
+    static const uint8_t memcpy_pro[8] = {0x55, 0x8b, 0xec, 0x57, 0x56, 0x8b, 0x75, 0x0c};
+    if (strcmp(m->name, "binkw32.dll") != 0)
+        return;
+    uint32_t va = m->base + 0x65b0;
+    if (memcmp(gptr(va), memcpy_pro, sizeof memcpy_pro) != 0) {
+        if (getenv("MP2HOST_VERBOSE"))
+            fprintf(stderr, "[crt] binkw32 has no memcpy at %s\n", host_module_at(va));
+        return;
+    }
+    if (L.crt_bind("memcpy", va, m->base) < 0)
+        host_fatal("cannot bind the native memcpy to binkw32's");
+    if (getenv("MP2HOST_VERBOSE"))
+        fprintf(stderr, "[crt] binkw32 memcpy -> %s\n", host_module_at(va));
+}
+
 uint32_t host_load_library(CPU *c, const char *raw)
 {
     const char *bs = raw;
@@ -1076,6 +1098,7 @@ uint32_t host_load_library(CPU *c, const char *raw)
     if (len > 4 && strcmp(n + len - 4, ".dll") == 0 && stat(hp, &st) == 0 && S_ISREG(st.st_mode)) {
         m = load_module(hp, n, 0);
         resolve_imports(m);
+        bind_module_helpers(m);
         printf("[LoadLibraryA] loaded %s at 0x%x (called from %s)\n", m->name, m->base, host_module_at(r32(c->r[ESP])));
         if (m->entry) {
             uint32_t args[3] = {m->base, 1, 0};
@@ -1565,6 +1588,8 @@ int main(int argc, char **argv)
     }
     for (int i = 0; i < g_nmods; i++)
         resolve_imports(g_mods[i]);
+    for (int i = 0; i < g_nmods; i++)
+        bind_module_helpers(g_mods[i]);
     bind_crt_helpers();
     printf("loaded:");
     for (int i = 0; i < g_nmods; i++)

@@ -363,7 +363,25 @@ H(SetBrushOrgEx) { UNUSED; if (a[3]) { w32(a[3], 0); w32(a[3] + 4, 0); } return 
 
 
 /* ---- dialog and menu calls MFC's start-up may reach */
-H(CreateDialogIndirectParamA) { UNUSED; return 0; }
+/* The test build reaches MFC's CDialog::DoModal only when the Video Settings are incomplete: with
+ * complete saved settings and -nodialog the exe skips the startup dialog (0x401400).  A real modal
+ * dialog needs a window manager and a message pump, so the HLE declines; MP2_DIALOG_TRACE=1 prints
+ * where the request came from, which is what the bring-up needs. */
+H(CreateDialogIndirectParamA)
+{
+    if (getenv("MP2_DIALOG_TRACE")) {
+        fprintf(stderr, "[dlg] tmpl=%08x parent=%08x proc=%08x param=%08x\n", a[1], a[2], a[3], a[4]);
+        for (int i = 0; i < 96; i++) {
+            uint32_t v;
+            memcpy(&v, gptr(c->r[ESP] + 4 * (uint32_t)i), 4);
+            const char *at = host_module_at(v);
+            if (strchr(at, '+') && v >= 0x400000)
+                fprintf(stderr, "  [%02x] %08x %s\n", 4 * i, v, at);
+        }
+    }
+    UNUSED;
+    return 0;
+}
 H(EndDialog) { UNUSED; return 1; }
 H(SendDlgItemMessageA) { UNUSED; return 0; }
 H(GetDlgItemTextA) { UNUSED; if (a[2]) gptr(a[1])[0] = 0; return 0; }
