@@ -995,6 +995,31 @@ H(VirtualQuery)
     return 28;
 }
 
+H(GetDiskFreeSpaceA)
+{
+    UNUSED;
+    if (a[1]) w32(a[1], 8);
+    if (a[2]) w32(a[2], 512);
+    if (a[3]) w32(a[3], 0x100000);
+    if (a[4]) w32(a[4], 0x200000);
+    return 1;
+}
+
+H(GlobalMemoryStatusEx)
+{
+    UNUSED;
+    if (a[0] < 64)
+        return 0;
+    wzero(a[0], 64);
+    w32(a[0] + 0, 64);
+    w32(a[0] + 4, 25);
+    memcpy(gptr(a[0] + 8), &(uint64_t){4ull << 30}, 8);    /* total */
+    memcpy(gptr(a[0] + 16), &(uint64_t){2ull << 30}, 8);   /* avail */
+    memcpy(gptr(a[0] + 24), &(uint64_t){4ull << 30}, 8);
+    memcpy(gptr(a[0] + 32), &(uint64_t){2ull << 30}, 8);
+    return 1;
+}
+
 H(GetSystemInfo)
 {
     UNUSED;
@@ -1284,6 +1309,8 @@ const HleDef hle_kernel32[] = {
     {K, "LockResource", 1, STDCALL, LockResource},
     {K, "SizeofResource", 2, STDCALL, SizeofResource},
     {K, "VirtualQuery", 3, STDCALL, VirtualQuery},
+    {K, "GetDiskFreeSpaceA", 5, STDCALL, GetDiskFreeSpaceA},
+    {K, "GlobalMemoryStatusEx", 1, STDCALL, GlobalMemoryStatusEx},
     {K, "GetSystemInfo", 1, STDCALL, GetSystemInfo},
     {K, "IsDebuggerPresent", 0, STDCALL, IsDebuggerPresent},
     {K, "DebugBreak", 0, STDCALL, DebugBreak},

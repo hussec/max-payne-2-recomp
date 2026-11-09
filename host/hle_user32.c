@@ -361,6 +361,41 @@ H(StretchDIBits) { UNUSED; return 1; }
 H(StretchBlt) { UNUSED; return 1; }
 H(SetBrushOrgEx) { UNUSED; if (a[3]) { w32(a[3], 0); w32(a[3] + 4, 0); } return 1; }
 
+
+/* ---- dialog and menu calls MFC's start-up may reach */
+H(CreateDialogIndirectParamA) { UNUSED; return 0; }
+H(EndDialog) { UNUSED; return 1; }
+H(SendDlgItemMessageA) { UNUSED; return 0; }
+H(GetDlgItemTextA) { UNUSED; if (a[2]) gptr(a[1])[0] = 0; return 0; }
+H(SetDlgItemTextA) { UNUSED; return 1; }
+H(CheckDlgButton) { UNUSED; return 1; }
+H(IsDlgButtonChecked) { UNUSED; return 0; }
+H(GetDlgItemInt) { UNUSED; if (a[3]) w32(a[3], 0); return 0; }
+H(SetDlgItemInt) { UNUSED; return 1; }
+H(MapDialogRect) { UNUSED; w32(a[1], a[1]); return 1; }
+H(CreatePopupMenu) { UNUSED; return 0x3004; }
+H(CreateMenu) { UNUSED; return 0x3004; }
+H(AppendMenuA) { UNUSED; return 1; }
+H(InsertMenuA) { UNUSED; return 1; }
+H(InsertMenuItemA) { UNUSED; return 1; }
+H(SetMenu) { UNUSED; return 1; }
+H(DestroyMenu) { UNUSED; return 1; }
+H(EnableMenuItem) { UNUSED; return 0; }
+H(CheckMenuItem) { UNUSED; return 0; }
+H(GetMenuState) { UNUSED; return 0xFFFFFFFF; }
+H(GetMenuStringA) { UNUSED; return 0; }
+H(GetMenuItemInfoA) { UNUSED; return 0; }
+H(TrackPopupMenu) { UNUSED; return 0; }
+H(TrackPopupMenuEx) { UNUSED; return 0; }
+H(DrawMenuBar) { UNUSED; return 1; }
+H(SetWindowRgn) { UNUSED; return 1; }
+H(ValidateRect) { UNUSED; return 1; }
+H(InvalidateRgn) { UNUSED; return 1; }
+H(GetUpdateRgn) { UNUSED; return 0; }
+H(BeginDeferWindowPos) { UNUSED; return 0; }
+H(EndDeferWindowPos) { UNUSED; return 1; }
+H(DeferWindowPos) { UNUSED; return 0; }
+
 const HleDef hle_user32[] = {
     {U, "GetSystemMetrics", 1, STDCALL, GetSystemMetrics},
     {U, "GetDC", 1, STDCALL, GetDC},
@@ -481,5 +516,37 @@ const HleDef hle_user32[] = {
     {G, "StretchDIBits", 14, STDCALL, StretchDIBits},
     {G, "StretchBlt", 11, STDCALL, StretchBlt},
     {G, "SetBrushOrgEx", 4, STDCALL, SetBrushOrgEx},
+    {U, "CreateDialogIndirectParamA", 5, STDCALL, CreateDialogIndirectParamA},
+    {U, "EndDialog", 2, STDCALL, EndDialog},
+    {U, "SendDlgItemMessageA", 5, STDCALL, SendDlgItemMessageA},
+    {U, "GetDlgItemTextA", 3, STDCALL, GetDlgItemTextA},
+    {U, "SetDlgItemTextA", 3, STDCALL, SetDlgItemTextA},
+    {U, "CheckDlgButton", 3, STDCALL, CheckDlgButton},
+    {U, "IsDlgButtonChecked", 2, STDCALL, IsDlgButtonChecked},
+    {U, "GetDlgItemInt", 4, STDCALL, GetDlgItemInt},
+    {U, "SetDlgItemInt", 4, STDCALL, SetDlgItemInt},
+    {U, "MapDialogRect", 2, STDCALL, MapDialogRect},
+    {U, "CreatePopupMenu", 0, STDCALL, CreatePopupMenu},
+    {U, "CreateMenu", 0, STDCALL, CreateMenu},
+    {U, "AppendMenuA", 4, STDCALL, AppendMenuA},
+    {U, "InsertMenuA", 5, STDCALL, InsertMenuA},
+    {U, "InsertMenuItemA", 4, STDCALL, InsertMenuItemA},
+    {U, "SetMenu", 2, STDCALL, SetMenu},
+    {U, "DestroyMenu", 1, STDCALL, DestroyMenu},
+    {U, "EnableMenuItem", 3, STDCALL, EnableMenuItem},
+    {U, "CheckMenuItem", 3, STDCALL, CheckMenuItem},
+    {U, "GetMenuState", 3, STDCALL, GetMenuState},
+    {U, "GetMenuStringA", 5, STDCALL, GetMenuStringA},
+    {U, "GetMenuItemInfoA", 4, STDCALL, GetMenuItemInfoA},
+    {U, "TrackPopupMenu", 7, STDCALL, TrackPopupMenu},
+    {U, "TrackPopupMenuEx", 6, STDCALL, TrackPopupMenuEx},
+    {U, "DrawMenuBar", 1, STDCALL, DrawMenuBar},
+    {U, "SetWindowRgn", 3, STDCALL, SetWindowRgn},
+    {U, "ValidateRect", 2, STDCALL, ValidateRect},
+    {U, "InvalidateRgn", 3, STDCALL, InvalidateRgn},
+    {U, "GetUpdateRgn", 3, STDCALL, GetUpdateRgn},
+    {U, "BeginDeferWindowPos", 1, STDCALL, BeginDeferWindowPos},
+    {U, "EndDeferWindowPos", 1, STDCALL, EndDeferWindowPos},
+    {U, "DeferWindowPos", 7, STDCALL, DeferWindowPos},
     {NULL, NULL, 0, 0, NULL},
 };
