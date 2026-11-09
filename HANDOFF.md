@@ -55,42 +55,30 @@ MAXPAYNE2_DATA=/tmp/mp2-data ./build/mp2host "$MP2_GAME_DIR" \
     --lib build-lift/libstartup.dylib --no-plugins --frames 1
 ```
 
-reaches MSVC 7.1 CRT start-up (locale/encoding code, `GetSystemTimeAsFileTime`), then dies with
-`guest code at ... is not lifted`. The reported address is unreliable: `host_fatal` formats two
-`host_module_at()` calls that return the same static buffer, so both `%s` show the *return
-address*. Earlier instrumented runs showed the failing **target is 0**, with return address in
-`msvcr71` around `0x7c3421a2` / `0x7c34b01c`.
+reaches MSVC 7.1 CRT start-up (locale/encoding code, `GetSystemTimeAsFileTime`).  Accurate
+diagnostics (the old `host_fatal` printed two `host_module_at` results through one static
+buffer, so target and return address looked identical) show:
 
-What is known:
+- `_initterm` (`msvcr71+0x1da3`) walks the table at RVA `0x4b01c`.  The first initializer,
+  `0x7c341161`, calls `msvcr71+0x34d7a`.
+- `0x7c34d7a` was **dropped** by the lifter because it contains `movapd` (SSE).  The game
+  modules are x87-only, but the CRT is not.
+- `lift/ops_sse.py` now models the SSE forms the CRT uses (`movapd/movaps/movdqa/movdqu/
+  movups/movupd`, `movsd/movss`, `unpck*`, zeroing `xorps/xorpd/pxor`, `stmxcsr/ldmxcsr`)
+  with a small `lift_xmm` register file.  `0x7c34d7a` and `0x7c341161` lift cleanly.
+- `0x7c34b01c` is a second CRT initializer helper that the linear walk of `f_7c34af54`
+  swallowed; it is in `lift/aux_continuations.txt` and is now in the table.
 
-- `f_7c341da3` is the `_initterm` loop: `mov ecx,[esi]; test ecx; je; call ecx; add esi,4; cmp`.
-- The call is an **indirect call to a function pointer read from an initializer table**.
-- The pointer is 0, i.e. the table entry is not initialized (or was overwritten).
-- `msvcr71` sections: `.text` 0x1000..0x39ba8, `.rdata` 0x3a000..0x4a040 (raw to 0x4b000),
-  `.data` 0x4b000..0x51820. `0x4b01c` is `.data`, file value `0x7c341161` (a code pointer).
-- The earlier `GetModuleHandleA("kernel32.dll")` bug was fixed by returning a fake HLE module
-  base and declining `Fls*` from `GetProcAddress`, so the CRT uses its TLS fallback.
-  `InitializeCriticalSectionAndSpinCount` was then missing and is now handled.
+The rebuild with SSE is the current in-flight step.  Run it again afterwards; the next missing
+import or dropped function names the next task.  After the exe entry point is reached, the
+`X_*` stubs become the failures, so the next large step is:
 
-The next move is **accurate diagnostics**, not guessing:
+```bash
+.venv/bin/python -m mp2recomp lift --group all --lib build-lift/liblifted_game.dylib
+```
 
-1. Fix `host_fatal` to copy `host_module_at()` into local buffers (so addr and return address are
-   distinct), and add an env-gated `[cg] target/ret` line in `host_call_guest`.
-2. Re-run. Identify the real target (likely 0) and the caller.
-3. If the target is 0, find the table entry that is zero: the CRT initializer table is walked by
-   `f_7c341da3`; inspect `esi` at the call (add a host breakpoint/hook or instrument the generated
-   C) and compare the table bytes with the PE file. It may be a table that the loader did not
-   relocate, or an initializer that depends on a missing HLE call.
-4. Use the MP1 emulator (`~/projects/max-payne-recomp/emu/`, its `.venv-build` has Unicorn) as the
-   oracle only if needed: boot `msvcr71` at `0x7c340000`, run its entry with MP1's HLE, and log the
-   `_initterm` callbacks. MP1's MSVCRT does not use FLS, so expect MP2-specific behavior.
-5. Once the CRT reaches the exe entry, the next failures will be missing `X_*` imports. Build the
-   full set:
-   ```bash
-   .venv/bin/python -m mp2recomp lift --group all --lib build-lift/liblifted_game.dylib
-   ```
-   Then run without `--no-plugins`. `docs/hle-coverage.md` is the work queue.
-6. D3D8 driver / Bink / launcher remain after that (see `PLAN.md` M3–M5).
+followed by a run without `--no-plugins`.  `docs/hle-coverage.md` is the HLE work queue; the
+D3D8 driver/Bink/launcher work is M3-M5 in `PLAN.md`.
 
 ## Important addresses
 
