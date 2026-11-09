@@ -463,3 +463,22 @@ def h_pswapd(ctx, ins):
         raise Reject("pswapd: mm registers only")
     return ["{ uint32_t x[2]; memcpy(x, &c->mm[%d], 8); uint32_t t = x[0]; x[0] = x[1]; x[1] = t; "
             "memcpy(&c->mm[%d], x, 8); c->mmx_dirty |= 0x%xu; }" % (sm, dm, 1 << dm)]
+
+
+@handler("rcpps", "rsqrtps")
+def h_rcp(ctx, ins):
+    dst, src = ins.operands
+    dr = _xmm(dst)
+    if dr is None:
+        raise Reject("%s: xmm destination required" % ins.mnemonic)
+    if _xmm(src) is not None:
+        s0, s1 = "lift_xmm[%d][0]" % _xmm(src), "lift_xmm[%d][1]" % _xmm(src)
+    elif src.type == X86_OP_MEM:
+        a = ea(src)
+        s0, s1 = "rd64(c, %s)" % a, "rd64(c, %s + 8)" % a
+    else:
+        raise Reject("%s: bad source" % ins.mnemonic)
+    op = "1.0f / x" if ins.mnemonic == "rcpps" else "1.0f / sqrtf(x)"
+    return ["{ float f[4]; for (int i = 0; i < 4; i++) { union { uint64_t u; float v[2]; } a, b; "
+            "a.u = %s; b.u = %s; float x = i < 2 ? a.v[i] : b.v[i & 1]; f[i] = %s; } "
+            "memcpy(&lift_xmm[%d][0], f, 16); }" % (s0, s1, op, dr)]
