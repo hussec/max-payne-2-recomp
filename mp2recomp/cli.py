@@ -77,7 +77,7 @@ def cmd_lift(args) -> int:
     try:
         lib = build(args.game, mods, lib=Path(args.lib) if args.lib else default_lib(),
                     out=Path(args.out) if args.out else None, entries=args.entries,
-                    clean=args.clean, dead_frames=not args.no_dead_frames,
+                    clean=args.clean, dead_frames=args.dead_frames and not args.no_dead_frames,
                     entry_hook=not args.no_entry_hook, keep_emulated=args.keep_emulated)
     except FileNotFoundError as e:
         print(e, file=sys.stderr)
@@ -188,7 +188,9 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None)
     p.add_argument("--entries", default="real")
     p.add_argument("--clean", action="store_true")
-    p.add_argument("--no-dead-frames", action="store_true", help="keep setjmp users emulated")
+    p.add_argument("--dead-frames", action="store_true",
+                   help="lift non-local transfers (exceptions/longjmp); needs lift/aux_continuations.txt")
+    p.add_argument("--no-dead-frames", action="store_true", help="(default) disable non-local transfers")
     p.add_argument("--no-entry-hook", action="store_true", help="do not hook the frame function")
     p.add_argument("--keep-emulated", default=None, help="comma-separated hex VAs")
     p.set_defaults(func=cmd_lift)

@@ -40,7 +40,8 @@ def main(argv=None):
     ap.add_argument("--out", default=str(ROOT / "lift-out" / "game"))
     ap.add_argument("--check", action="store_true", help="only validate the game folder")
     ap.add_argument("--clean", action="store_true", help="delete the generated C and objects afterwards")
-    ap.add_argument("--no-dead-frames", action="store_true")
+    ap.add_argument("--dead-frames", action="store_true", help="lift non-local transfers; needs the aux list")
+    ap.add_argument("--no-dead-frames", action="store_true", help="(default)")
     ap.add_argument("--keep-emulated-file", default=None)
     a = ap.parse_args(argv)
 
@@ -97,7 +98,7 @@ def main(argv=None):
 
     cmd = [sys.executable, HERE / "build.py", *specs, "--entries", "real",
            "--out", out_dir, "--lib", lib]
-    if not a.no_dead_frames:
+    if a.dead_frames and not a.no_dead_frames:
         cmd.append("--dead-frames")
     aux = HERE / "aux_continuations.txt"
     if aux.exists():

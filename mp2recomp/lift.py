@@ -25,7 +25,7 @@ def hexlist(values) -> str:
 
 def build(game: str | Path | None, modules: list[Module], *, lib: Path | None = None,
           out: Path | None = None, jobs: str | None = None, entries: str = "real",
-          clean: bool = False, dead_frames: bool = True, entry_hook: bool = True,
+          clean: bool = False, dead_frames: bool = False, entry_hook: bool = True,
           keep_emulated: str | None = None, address_sanitizer: bool = False) -> Path:
     check = check_game(game)
     if not check.ok:
