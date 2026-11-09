@@ -141,13 +141,81 @@ converters use (`movd`, `paddw/paddsw/psubusw`, `pmullw/pmulhw`, `por/pxor`, the
 function table) to the native helper — `lift_crt_bind` now keeps one site per (address, base)
 pair, so msvcr71's import and binkw32's copy both use `crt_memcpy`.
 
-### The current frontier: `0x437f0000`
+### `0x437f0000`: `GetDevice` was a no-op
 
-A call to `0x437f0000` is a call through a float, so a structure the driver reads is not what it
-expects.  The last D3D8 calls are `IDirect3DTexture8::GetSurfaceLevel`,
-`IDirect3DSurface8::GetDesc` and `GetDevice`, and the guest stack has
-`e2_d3d8_driver_mfc.dll+0x2254b` (right after `0x229394`, the texture upload) on it.  The next
-step is to trace what the driver does with the level pointer `GetSurfaceLevel` returns (the
-`D3DSURFACE_DESC` fields were checked: Type = 1 is `D3DRTYPE_SURFACE`, Size = pitch*height), and
-to look at the two driver functions still dropped in that area (`0x1142f553`, which needs `psraw`/`packuswb`, and
-`0x1142f6a1`, a `jmp eax` dispatcher).
+The call through the float `255.0f` was a stale pointer, not a bad structure.  The driver's
+texture upload (`DRV_convertToDDS` -> `0x11429394`) asks a surface for its device and then calls
+`CopyRects` on it:
+
+```
+mov eax, [surface]          ; its vtable
+mov edx, [eax + 0x20]       ; GetDesc
+...
+call [eax + 0xc]            ; GetDevice(this, &device)
+...
+call [ecx + 0x70]           ; CopyRects(this = *&device, ...)
+```
+
+`IDirect3DSurface8::GetDevice` was served by the generic "every method, D3D_OK" fallback, so the
+local kept the *surface* pointer; the next virtual call then read slot 28 of an 11-slot vtable —
+past its end, into the `255.0f` constant that follows it in the heap.  `GetDevice` now writes the
+device (`hle_d3d8.c`), `CopyRects` and `UpdateTexture` are implemented (a rect copy between two
+surfaces of one format, block formats included), and the objects the HLE creates live in their own
+arena outside the guest heap (`host_obj_alloc`).
+
+Two more D3D8 additions came out of the same run: `DebugSetMute` was already cdecl, and the driver
+resolves `ValidateVertexShader`/`ValidatePixelShader` through `GetProcAddress` and declares them
+with the shader pointer as the only argument, so both are cdecl stubs that accept the shader.
+
+## 2026-11-10 — the game runs its frame loop
+
+With the D3D8 fixes in place the run went further and then stopped on `msvcr71.dll+0x539f` —
+`floor`, reached from the driver's coordinate math.  msvcr71's `floor`/`ceil`/`trunc` are SSE2
+(`psrlq`/`psllq`/`psubd` on xmm registers, `cmpltpd`/`cmpnlepd`, `addsd`/`subsd`, `movq`,
+`ucomisd`), and the lifter had only the MMX/SSE instructions binkw32 needed.  `lift/ops_sse.py`
+now covers the SSE2 set the CRT uses — packed-double arithmetic, packed integer lanes on xmm,
+the scalar-double compares, `cvtsi2sd`/`cvtdq2pd`/`cvtsd2si`/`cvtsd2ss`/`cvtss2sd`, `pshufd`,
+`pcmpeq*`/`pcmpgt*`, `pmovmskb`, `pinsrw`, `pmin*`/`pmax*`, `pextrw`, `xorpd`/`xorps` — and
+`ops_string` hands the `movsd`/`cmpsd` mnemonics back to it when they are the SSE forms (capstone
+spells the string and the SSE instruction the same way).  That lifted `floor`, `log`, `log10`,
+`exp`, `pow` and `atan`; msvcr71 went from 1,709 to 1,726 lifted functions.
+
+The next stop was `grphmfc.dll+0x6a60`, `G_Image::loadJPG`, which is excluded from lifting because
+it calls `_setjmp3` (libjpeg's error handler).  A lifted `longjmp` cannot work: it sets the guest
+`ESP` and jumps into the middle of a function whose C frame — and every frame between — is still
+on the host stack.  `x86c.DEAD_FRAMES` solves that by making every frame return early, but it is a
+whole-build mode; instead the runtime now serves `_setjmp3`, `_setjmp` and `longjmp` natively
+(`crt.c`): `setjmp` records the host `jmp_buf` keyed by the guest buffer together with the guest
+registers the real one restores, and `longjmp` restores them and lets the host's `longjmp` unwind
+the C frames, which resumes the lifted caller right after the `call`.  The setjmp users therefore
+lift by default (`build.py --keep-setjmp` restores the old behaviour); that is the 16 functions
+that were "kept emulated" (2 in grphmfc, 8 in the driver, 6 in `X_PhysicalSimulationMFC`).
+
+The run then reached the frame function:
+
+```
+running 3 frames of the main loop
+frame 2 is the last: WM_QUIT posted
+process exit code 0: no fault
+HLE calls: 259,083,345 direct ...
+```
+
+The intro movie plays (736 `Present`s in the first frame), JPEG and DXT textures load, the game
+draws with `DrawPrimitiveUP`/`DrawIndexedPrimitiveUP` and exits through `ExitInstance`.  A capture
+of a frame is written (`--capture DIR --capture-frames 0,1,2`), but `mpreplay` rejects it:
+`TEXTURE level overruns`, because the capture writes a texture level as
+`(width, height, pitch, size)` with `size = pitch * height` for ordinary surfaces, while a
+block-compressed level's `pitch * height` is four times its size.  The renderer needs DXT (or the
+capture needs to expand it to BGRA) before a frame can be shown.
+
+### The current frontier: the renderer and the driver's software vertex path
+
+1. **DXT textures in the capture/render path.**  The D3D8 capture record assumes uncompressed
+   levels; `render/mprender.m` already refuses formats it cannot convert.  Either expand
+   block-compressed levels to BGRA when the record is written, or teach `to_bgra`/`mpreplay` the
+   DXT formats.
+2. **The driver's 3DNow! vertex routines** still drop on memory-operand forms (`pfmul mm, [mem]`,
+   `pfacc`, `pfrcp`, `pfrcpit1/2`, `pfrsqrt`, `pfrsqit1`) plus a few unresolved jump tables; they
+   are the software T&L path, needed once the game draws a level rather than the intro.
+3. **C++ exceptions.**  `RaiseException` still stops the host; the `throw`/`catch` path needs the
+   `--dead-frames` build (`docs/exceptions.md`) now that setjmp no longer blocks the aux scan.
