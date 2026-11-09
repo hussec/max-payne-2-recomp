@@ -48,35 +48,42 @@ lifter/runtime/host was vendored into `lift/` and `host/` under MIT (see `NOTICE
 
 ## Current frontier
 
-**The real exe entry point now runs.**  The startup library (runtime + core + exe, 33,108
-entries) passes msvcr71's DllMain, MFC71's start-up and the CRT initializer table, then calls
-`maxpayne2.exe!0x4d34f0`.  The first failure there is the expected plugin boundary:
+The full 27-module library is **67,152 entries / 49 MB**.  `mp2host` loads every module,
+runs every DllMain successfully, calls the real exe entry `0x4d34f0`, lets MFC create its
+window, loads `e2driver/e2_d3d8_driver_mfc.dll`, and runs the D3D8 capability sweep
+(`CheckDeviceFormat`, EnumAdapterModes, …).  It then reaches the **MP2 startup dialog** and
+exits cleanly with code 0 instead of starting a level:
 
 ```
-unimplemented import X_SHAREDDBMFC.DLL!??0X_SharedDBIdentifier@@QAE@XZ
-(called from maxpayne2.exe+0xe011b)
+[dialog] template=0056cc98   (Sans Serif dialog, CDialog::DoModal path)
+process exit code 0: no fault
 ```
 
-Fixed on the way here:
+`CreateDialogIndirectParamA` is still a stub returning NULL, so `InitInstance` takes an error
+path.  `-nodialog` is parsed (`0x4042c0`: `-nodialog` clears the flag at `0x53e8ab`) and the
+registry is seeded under `HKCU\Software\Remedy Entertainment\MaxPayne2\Video Settings`, but
+the game still constructs a dialog (the flag's polarity/usage is not yet confirmed).
 
-- `movapd`/`stmxcsr`/`unpcklpd` (CRT helpers) via `lift/ops_sse.py` + `lift_xmm`.
-- `msvcr71+0x34d7a` and the initializer-table helper `0x7c34b01c` (aux entry).
-- Direct calls to non-lifted targets now use `lift_call_ret`, so native/other-module
-  implementations are found; before, `lift_guest` bypassed both.
-- Native `memcpy/memmove/memset/memcmp/strlen` in `lift/runtime/crt.c`, bound by name in
-  `mp2host` (msvcr71's versions are jump-table code the lifter drops).
-- `SHLWAPI!PathFindExtensionA` and the rest of MFC's path helpers; en-US UI locale calls.
+Two experiments were tried and reverted:
 
-The full 27-module lift is running now (`build_game.py --groups all --skip-inventory`).
-When it finishes:
+- native override of `f_00403650` (the whole `InitInstance` step 1): skipping it leaves app
+  state uninitialised and later calls a null function pointer;
+- returning a fake HWND from `CreateDialogIndirectParamA`: MFC still treats the modal as
+  failed.
 
-```bash
-MAXPAYNE2_DATA=/tmp/mp2-data ./build/mp2host "$MP2_GAME_DIR"     --lib build-lift/liblifted_game.dylib --frames 1
-```
+Next steps, in order:
 
-(no `--no-plugins`).  Expect the next missing import or dropped function to name the next task.
-`docs/hle-coverage.md` is the HLE queue; the D3D8 driver/Bink/launcher work is M3-M5 in
-`PLAN.md`.
+1. Determine whether the dialog is the **startup settings** dialog or an **error** dialog.
+   Instrument `CreateDialogIndirectParamA` with a host backtrace and read the app flags at
+   `0x556850`/`0x53e8ab`; or break on the MFC dialog proc `0x5f418f20`.
+2. If it is the settings dialog, either implement the dialog template/controls in
+   `hle_winsys` (MFC `CDialog` needs a real HWND and modal loop), or bypass step 1 natively
+   while reproducing only its essential work (command-line parse, driver enumeration and
+   selection, saved resolution).
+3. Then `0x401490` (driver setup) and `0x403d90` (engine setup) run; expect the next missing
+   HLE import or a dropped driver function (SSE/3DNow support is in `lift/ops_sse.py`).
+4. When the frame function `0x4028a0` is entered, the host's entry hook starts the frame loop
+   and one frame can be captured with `--frames 1`/`--capture`.
 
 ## Important addresses
 

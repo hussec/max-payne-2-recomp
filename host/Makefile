@@ -4,7 +4,7 @@ CC      = clang
 SDL    ?= $(shell brew --prefix sdl3 2>/dev/null || echo /opt/homebrew)
 CFLAGS  = -O2 -Wall -Wextra -Wno-unused-parameter -std=gnu11 -I../lift/runtime -I$(SDL)/include
 OUT     = ../build
-SRC     = mp2host.c hle_kernel32.c hle_files.c hle_user32.c hle_winsys.c hle_advapi32.c hle_shlwapi.c hle_ole32.c \
+SRC     = mp2host.c hle_kernel32.c hle_files.c hle_user32.c hle_winsys.c hle_advapi32.c hle_shlwapi.c hle_ole32.c hle_comctl32.c \
           hle_d3d8.c hle_dshow_stub.c hle_dinput.c hle_dsound.c live.c gamepad.c
 all: $(OUT)/mp2host
 

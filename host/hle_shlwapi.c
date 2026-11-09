@@ -53,7 +53,6 @@ H(PathFindFileNameA)
 H(PathRemoveExtensionA)
 {
     UNUSED;
-    char *s = (char *)gptr(a[0]);
     char *dot = (char *)(uintptr_t)PathFindExtensionA(c, a);
     if (dot && *dot == '.')
         *dot = 0;
