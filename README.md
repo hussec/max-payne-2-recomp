@@ -69,7 +69,7 @@ MAXPAYNE2_DATA=/tmp/mp2-data ./build/mp2host "$MP2_GAME_DIR" \
 | `host/` | `mp2host`: the native loader and the Win32/D3D8/DirectSound/DirectInput HLE layer. |
 | `render/`, `audio/` | Metal renderer for the D3D8 command stream, SDL3 mixer. |
 | `tools/` | Analysis, packaging and regression helpers. |
-| `docs/` | [Census](docs/census.md), [module map](docs/modules.md), [architecture](docs/architecture.md), [HLE coverage](docs/hle-coverage.md), [exceptions](docs/exceptions.md), [bring-up log](docs/bring-up.md). |
+| `docs/` | [Census](docs/census.md), [module map](docs/modules.md), [architecture](docs/architecture.md), [HLE coverage](docs/hle-coverage.md), [exceptions](docs/exceptions.md), [verification](docs/verification.md), [bring-up log](docs/bring-up.md). |
 | `tests/` | Pipeline, hash-check and lifter tests. |
 
 ## The module map
