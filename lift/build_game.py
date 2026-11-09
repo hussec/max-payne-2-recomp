@@ -40,6 +40,7 @@ def main(argv=None):
     ap.add_argument("--out", default=str(ROOT / "lift-out" / "game"))
     ap.add_argument("--check", action="store_true", help="only validate the game folder")
     ap.add_argument("--clean", action="store_true", help="delete the generated C and objects afterwards")
+    ap.add_argument("--skip-inventory", action="store_true", help="reuse lift-out/game-inv (all modules already inventoried)")
     ap.add_argument("--dead-frames", action="store_true", help="lift non-local transfers; needs the aux list")
     ap.add_argument("--no-dead-frames", action="store_true", help="(default)")
     ap.add_argument("--keep-emulated-file", default=None)
@@ -91,6 +92,9 @@ def main(argv=None):
         if m.name.lower() == "mfc71.dll":
             cmd.append("--no-gap")   # MFC71 has 6k exports; a full gap scan is very slow
         run(cmd)
+        if not inv.exists():
+            print("missing inventory %s (run without --skip-inventory)" % inv, file=sys.stderr)
+            return 2
         specs += ["--module", "%s:%s" % (p, inv)]
     if not specs:
         print("nothing to lift", file=sys.stderr)
