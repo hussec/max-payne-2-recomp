@@ -9,7 +9,9 @@
  *
  * Python binds each helper to the guest address of its import (emu/native.py CRT_HELPERS, which also checks that the
  * guest bytes are the ones the code below was written from, the game's MSVCRT.DLL). Unbound helpers are never used. */
+#include <setjmp.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "cpu.h"
@@ -997,6 +999,71 @@ static int crt_strlen(CPU *c, uint32_t ret, uint32_t base)
     return 1;
 }
 
+/* _setjmp3 / _setjmp and longjmp: the host's own setjmp/longjmp.
+ *
+ * A lifted copy of the guest's pair cannot work.  longjmp restores the guest ESP and jumps into the middle of
+ * the function that called setjmp, but that function's C frame (and every frame between) is still on the host
+ * stack: the jump would return into the wrong frame and the C stack would never shrink.  Lifting them under
+ * x86c.DEAD_FRAMES solves that by making every frame return early once the guest ESP is above its bound; with
+ * native helpers the host's longjmp does the unwinding instead, which is exactly the C semantics the users of
+ * setjmp (libjpeg's error handler, the driver's error paths) rely on: no destructors run, the callee-saved
+ * registers and ESP come back, and execution resumes after the setjmp call.
+ *
+ * The guest buffer gets no particular layout (nothing in the lifted code looks inside it); the host jmp_buf
+ * lives in this table, keyed by the buffer's address.  setjmp returns 0 first; after longjmp it returns the
+ * value longjmp was given, or 1 for 0, as the C library does. */
+#define SJ_SLOTS 64
+static struct {
+    uint32_t buf;                       /* the guest jmp_buf address, 0 when the slot is free */
+    jmp_buf host;
+    uint32_t esp, ebp, ebx, esi, edi;
+} g_sj[SJ_SLOTS];
+static unsigned g_sj_clock;
+
+static int crt_setjmp(CPU *c, uint32_t ret, uint32_t base)
+{
+    (void)ret; (void)base;
+    uint32_t buf = rd32(c, c->r[ESP]);              /* arg0, the jmp_buf */
+    unsigned slot = SJ_SLOTS;
+    for (unsigned i = 0; i < SJ_SLOTS; i++)
+        if (buf && g_sj[i].buf == buf) {
+            slot = i;
+            break;
+        }
+    if (slot == SJ_SLOTS)
+        slot = g_sj_clock++ % SJ_SLOTS;             /* free or the least recently entered */
+    g_sj[slot].buf = buf;
+    g_sj[slot].esp = c->r[ESP];
+    g_sj[slot].ebp = c->r[EBP];
+    g_sj[slot].ebx = c->r[EBX];
+    g_sj[slot].esi = c->r[ESI];
+    g_sj[slot].edi = c->r[EDI];
+    int v = setjmp(g_sj[slot].host);
+    if (v == 0) {
+        c->r[EAX] = 0;
+        return 1;
+    }
+    c->r[EAX] = (uint32_t)v;                        /* resumed by crt_longjmp, which restored the rest */
+    return 1;
+}
+
+static int crt_longjmp(CPU *c, uint32_t ret, uint32_t base)
+{
+    (void)ret; (void)base;
+    uint32_t buf = rd32(c, c->r[ESP]), v = rd32(c, c->r[ESP] + 4);
+    for (unsigned i = 0; i < SJ_SLOTS; i++)
+        if (buf && g_sj[i].buf == buf) {
+            c->r[ESP] = g_sj[i].esp;
+            c->r[EBP] = g_sj[i].ebp;
+            c->r[EBX] = g_sj[i].ebx;
+            c->r[ESI] = g_sj[i].esi;
+            c->r[EDI] = g_sj[i].edi;
+            longjmp(g_sj[i].host, (int)(v ? v : 1));    /* never returns; no need to clear the slot */
+        }
+    fprintf(stderr, "[crt] longjmp(0x%x) with no setjmp: not handled\n", buf);
+    return 0;                                       /* let the guest's own longjmp run (and fail loudly) */
+}
+
 static const struct {
     const char *name;
     crt_fn fn;
@@ -1007,6 +1074,9 @@ static const struct {
     {"_ftol", crt_ftol},
     {"tolower", crt_tolower},
     {"_stricmp", crt_stricmp},
+    {"_setjmp", crt_setjmp},
+    {"_setjmp3", crt_setjmp},
+    {"longjmp", crt_longjmp},
     {"_strnicmp", crt_strnicmp},
     {"__RTDynamicCast", crt_rtdynamiccast},
     {"memcpy", crt_memcpy},
@@ -1021,7 +1091,7 @@ static const struct {
  * own internal memcpy are both served by crt_memcpy, each with its own module base. A site is one
  * (address, base, helper) triple; lift_crt_index gives the site of a call target and
  * lift_crt_call_index runs the helper of that site. */
-#define CRT_SITES 12
+#define CRT_SITES 20
 static struct { uint32_t va, base; int16_t idx; } g_crt_sites[CRT_SITES];
 static unsigned g_nsites;
 static uint64_t g_crt_count[CRT_N];

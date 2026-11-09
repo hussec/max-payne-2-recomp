@@ -19,6 +19,8 @@ modules by address (each VA goes to the one module whose code contains it).
 
 --keep-emulated / --keep-emulated-file: entries removed before lifting. They stay in the emulator, and no lifted
 function calls them directly.
+--keep-setjmp: leave the _setjmp3 users emulated.  By default they lift: the runtime's crt.c serves _setjmp3,
+_setjmp and longjmp natively, so a lifted longjmp unwinds the host stack without --dead-frames.
 
 Import thunks: an entry that is a `jmp [iat]` stub (6 bytes, the IAT slot of an import) is never lifted. It is
 removed before lifting and listed as "thunk" in lifted.json (with its DLL!name in "thunk_targets"); it stays in the
@@ -511,6 +513,10 @@ def make_parser():
                     help="entries that stay in the emulator (removed before lifting)")
     ap.add_argument("--keep-emulated-file", metavar="PATH",
                     help="like --keep-emulated, one hex VA per line; '#' starts a comment")
+    ap.add_argument("--keep-setjmp", action="store_true",
+                    help="leave the setjmp users in the emulator.  They lift by default: the runtime serves "
+                         "_setjmp3/_setjmp and longjmp natively (crt.c), so a lifted longjmp unwinds the host "
+                         "stack correctly without --dead-frames")
     ap.add_argument("--write-log", action="store_true",
                     help="build with the guest write log (-DLIFT_WRITE_LOG), for emu/run_init.py --diff-lift; "
                          "use a separate --lib name")
@@ -588,7 +594,7 @@ def main(argv):
     per = entries_for(modules, a.entries)
     per.update(entries_file_overrides(a.entries_file, modules))
     for _, _, inv in modules:
-        if os.path.exists(inv) and not a.dead_frames:
+        if os.path.exists(inv) and a.keep_setjmp:
             keep |= setjmp_users(inv)
     out = _path(a.out or os.path.join("lift-out", "lifted"))
     lib = _path(a.lib or os.path.join("build-lift", "liblifted.dylib"))
