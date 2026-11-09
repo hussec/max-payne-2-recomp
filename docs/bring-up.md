@@ -81,3 +81,16 @@ With those, the entry point runs the CRT's locale/encoding setup
 the current frontier. It is the point where the emulator oracle is needed: compare the table and
 the `_initterm` callback sequence against the reference run, then either fix the loader's table
 relocation or the HLE that feeds it.
+
+### The 0x4b01c frontier, precisely
+
+The CRT's `_initterm` loop (`msvcr71+0x1da3`) loads a function pointer from its initializer table
+and calls it. The pointer is `0x7c34b01c` (`msvcr71` RVA `0x4b01c`), which the inventory does not
+have as a function entry. It is not a gap-scan find and not marked address-taken: the linear walk
+of the surrounding function (`f_7c34af54`) swallowed the bytes, and the table entry is in the
+module's `.rdata`/`.data` tail rather than in a section the inventory treats as code. Adding it to
+`--aux-entries-file` does not help because `build.py` refuses aux entries outside `image.is_code`.
+
+The next step is an inventory rule (or a `--extra-entries` list that bypasses `is_code`) for
+initializer-table targets, validated against the MP1 emulator oracle. That is a lifter-level fix,
+not a host one.
