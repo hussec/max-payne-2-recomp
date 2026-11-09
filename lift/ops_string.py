@@ -76,4 +76,15 @@ def _lines(ins):
            for name in (base, "rep " + base, "repe " + base, "repz " + base,
                         "repne " + base, "repnz " + base)])
 def h_string(ctx, ins):
-    return _lines(ins)
+    """A string instruction, or (for the movsd/cmpsd mnemonics capstone shares with SSE2) the SSE form:
+    opcode 0F 10/11/C2 with xmm operands is not a string instruction, so ops_sse's handler runs."""
+    try:
+        return _lines(ins)
+    except Reject:
+        if ins.mnemonic == "movsd":
+            from ops_sse import h_movsd
+            return h_movsd(ctx, ins)
+        if ins.mnemonic == "cmpsd":
+            from ops_sse import h_cmp_sd
+            return h_cmp_sd(ctx, ins)
+        raise

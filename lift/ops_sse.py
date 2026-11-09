@@ -286,7 +286,8 @@ def _lane_op(ctx, ins, op, count, width, ctype):
     out.append("uint64_t d0 = lift_xmm[%d][0], d1 = lift_xmm[%d][1];" % (dr, dr))
     # two 64-bit halves, each `8 // width` lanes
     per = 8 // width
-    ts = {1: "uint8_t", 2: "uint16_t", 4: "uint32_t"}[width]
+    ts = {1: "uint8_t", 2: "uint16_t", 4: "float" if ctype == "float" else "uint32_t",
+          8: "double"}[width]
     sym = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(op)
     for half, (d, s) in enumerate((("d0", s0), ("d1", s1))):
         for i in range(per):
@@ -341,7 +342,11 @@ def h_ss(ctx, ins):
             "x.f[0] = %s; lift_xmm[%d][0] = x.u; }" % (dr, sx, expr, dr)]
 
 
-@handler("andps", "andpd", "orps", "orpd", "andnps", "andnpd")
+_BITOP = {"andps": "&", "andpd": "&", "orps": "|", "orpd": "|", "xorps": "^", "xorpd": "^",
+          "andnps": "& ~", "andnpd": "& ~"}
+
+
+@handler("andps", "andpd", "orps", "orpd", "andnps", "andnpd", "xorps", "xorpd")
 def h_bit128(ctx, ins):
     dst, src = ins.operands
     dr, sr = _xmm(dst), _xmm(src)
@@ -353,16 +358,10 @@ def h_bit128(ctx, ins):
         b = ea(src)
         return ["lift_xmm[%d][0] = lift_xmm[%d][0] %s rd64(c, %s); "
                 "lift_xmm[%d][1] = lift_xmm[%d][1] %s rd64(c, %s + 8);" %
-                (dr, dr, {"andps": "&", "andpd": "&", "orps": "|", "orpd": "|",
-                          "andnps": "& ~", "andnpd": "& ~"}[ins.mnemonic], b,
-                 dr, dr, {"andps": "&", "andpd": "&", "orps": "|", "orpd": "|",
-                          "andnps": "& ~", "andnpd": "& ~"}[ins.mnemonic], b)]
+                (dr, dr, _BITOP[ins.mnemonic], b, dr, dr, _BITOP[ins.mnemonic], b)]
     return ["lift_xmm[%d][0] = lift_xmm[%d][0] %s lift_xmm[%d][0]; "
             "lift_xmm[%d][1] = lift_xmm[%d][1] %s lift_xmm[%d][1];" %
-            (dr, dr, {"andps": "&", "andpd": "&", "orps": "|", "orpd": "|",
-                      "andnps": "& ~", "andnpd": "& ~"}[ins.mnemonic], sr,
-             dr, dr, {"andps": "&", "andpd": "&", "orps": "|", "orpd": "|",
-                      "andnps": "& ~", "andnpd": "& ~"}[ins.mnemonic], sr)]
+            (dr, dr, _BITOP[ins.mnemonic], sr, dr, dr, _BITOP[ins.mnemonic], sr)]
 
 
 @handler("shufps", "shufpd")
@@ -612,6 +611,8 @@ def h_mmx_pandn(ctx, ins):
 
 
 def _mm_shift(ins, what, width, op, signed=False):
+    if _xmm(ins.operands[0]) is not None:            # the SSE2 form (msvcr71's floor family)
+        return _xmm_shift(ins, width, op, signed)
     d = _mm_dst(ins.operands[0], what)
     out = ["{"]
     if ins.operands[1].type == X86_OP_IMM:
@@ -714,3 +715,487 @@ def h_mmx_movd(ctx, ins):
     if d is None and s is None:
         return h_movd(ctx, ins)          # the xmm form (ops_sse's original handler)
     raise Reject("movd: mm and mm in one instruction")
+
+
+# ---------------------------------------------------------------- SSE2: doubles and 64-bit integer lanes (msvcr71)
+
+# msvcr71's floor/ceil/trunc/nearbyint are SSE2: they split the double's bits with psrlq/psllq/psubd on
+# xmm registers, compare with cmpltpd/cmpnlepd/ucomisd, and adjust with addsd/subsd.  The game modules
+# never use these; the driver's coordinate math calls floor through msvcr71's import, so the CRT has to
+# lift.  Lanes are (uint64_t) halves of lift_xmm, as everywhere else in this file.
+
+@handler("movq")
+def h_sse_movq(ctx, ins):
+    """movq xmm, m64/xmm (F3 0F 7E: low half, high half cleared) and movq m64/xmm, xmm (66 0F D6: low
+    half stored).  The MMX forms stay ops_misc's (mm64 load/store and mm/mm)."""
+    if len(ins.operands) != 2:
+        raise Reject("movq: two operands")
+    dst, src = ins.operands
+    dr, sr = _xmm(dst), _xmm(src)
+    if dr is None and sr is None:
+        from ops_misc import h_movq as mm_movq
+        return mm_movq(ctx, ins)                       # both MMX (or mm/m64): the original handler
+    if dr is not None:
+        v = "lift_xmm[%d][0]" % sr if sr is not None else "rd64(c, %s)" % ea(src)
+        return ["lift_xmm[%d][0] = %s; lift_xmm[%d][1] = 0;" % (dr, v, dr)]
+    if dst.type != X86_OP_MEM:
+        raise Reject("movq: destination must be xmm or m64")
+    return ["wr64(c, %s, lift_xmm[%d][0]);" % (ea(dst), sr)]
+
+
+def _shift_count(ins, out):
+    """`unsigned n` for a packed shift: the immediate, or the low 64 bits of the xmm/m64 source."""
+    src = ins.operands[1]
+    if src.type == X86_OP_IMM:
+        out.append("unsigned n = %uu;" % (src.imm & 0xffff))
+        return
+    r = _xmm(src)
+    v = "lift_xmm[%d][0]" % r if r is not None else "rd64(c, %s)" % ea(src)
+    out.append("unsigned n = (unsigned)(%s & 0xffu);" % v)
+
+
+def _xmm_shift(ins, width, op, signed=False):
+    """psll/psrl/psra on an xmm destination: two 64-bit halves, width 64, 32 or 16."""
+    dr = _xmm(ins.operands[0])
+    out = ["{"]
+    _shift_count(ins, out)
+    out.append("uint64_t d0 = lift_xmm[%d][0], d1 = lift_xmm[%d][1];" % (dr, dr))
+    if width == 64:
+        out.append("d0 = n >= 64 ? 0 : d0 %s n; d1 = n >= 64 ? 0 : d1 %s n;" % (op, op))
+    else:
+        per = width // 8
+        ts = {2: "uint16_t", 4: "uint32_t"}[per]
+        out.append("union { uint64_t u; %s v[%d]; } a, b;" % (ts, 8 // per))
+        out.append("a.u = d0; b.u = d1;")
+        if width == 16 and signed:
+            out.append("for (int i = 0; i < 4; i++) { a.v[i] = (uint16_t)(n >= 16 ? ((int16_t)a.v[i] < 0 ? -1 : 0) : "
+                       "((int16_t)a.v[i] >> n)); b.v[i] = (uint16_t)(n >= 16 ? ((int16_t)b.v[i] < 0 ? -1 : 0) : "
+                       "((int16_t)b.v[i] >> n)); }")
+        elif width == 16:
+            out.append("for (int i = 0; i < 4; i++) { a.v[i] = n >= 16 ? 0 : (uint16_t)(a.v[i] %s n); "
+                       "b.v[i] = n >= 16 ? 0 : (uint16_t)(b.v[i] %s n); }" % (op, op))
+        else:
+            out.append("for (int i = 0; i < 2; i++) { a.v[i] = n >= 32 ? 0 : a.v[i] %s n; "
+                       "b.v[i] = n >= 32 ? 0 : b.v[i] %s n; }" % (op, op))
+        out.append("d0 = a.u; d1 = b.u;")
+    out.append("lift_xmm[%d][0] = d0; lift_xmm[%d][1] = d1;" % (dr, dr))
+    out.append("}")
+    return out
+
+
+def _packed_int(ins, what, body):
+    """A packed 32-bit lane operation on xmm or MMX (dst = dst <body> src, lanes d[0..3])."""
+    if _xmm(ins.operands[0]) is None:
+        d = _mm_dst(ins.operands[0], what)
+        out = ["{"]
+        _mm_src(ins.operands[1], out)
+        out += ["union { uint64_t u; uint32_t d[2]; } a, b;", "a.u = c->mm[%d]; b.u = s;" % d,
+                "for (int i = 0; i < 2; i++) { " + body + " }", "c->mm[%d] = a.u;" % d, MMX_TOUCH, "}"]
+        return out
+    dr = _xmm(ins.operands[0])
+    out = ["{", "uint64_t d0 = lift_xmm[%d][0], d1 = lift_xmm[%d][1];" % (dr, dr),
+           "union { uint64_t u; uint32_t d[2]; } a, b;"]
+    sr = _xmm(ins.operands[1])
+    if sr is not None:
+        out += ["uint64_t s0 = lift_xmm[%d][0], s1 = lift_xmm[%d][1];" % (sr, sr)]
+    elif ins.operands[1].type == X86_OP_MEM:
+        a = ea(ins.operands[1])
+        out += ["uint64_t s0 = rd64(c, %s), s1 = rd64(c, %s + 8);" % (a, a)]
+    else:
+        raise Reject("%s: bad source" % what)
+    out += ["a.u = d0; b.u = s0;", "for (int i = 0; i < 2; i++) { " + body + " }", "d0 = a.u;",
+            "a.u = d1; b.u = s1;", "for (int i = 0; i < 2; i++) { " + body + " }", "d1 = a.u;",
+            "lift_xmm[%d][0] = d0; lift_xmm[%d][1] = d1;" % (dr, dr), "}"]
+    return out
+
+
+@handler("paddd")
+def h_paddd(ctx, ins):
+    return _packed_int(ins, "paddd", "a.d[i] = (uint32_t)(a.d[i] + b.d[i]);")
+
+
+@handler("psubd")
+def h_psubd(ctx, ins):
+    return _packed_int(ins, "psubd", "a.d[i] = (uint32_t)(a.d[i] - b.d[i]);")
+
+
+# ---- scalar doubles (msvcr71's floor family) and the ordered compares
+
+def _xdst_or_mem_src(ins, what, load):
+    """Common header for the scalar-double and compare handlers: d = (uint64_t) destination's low half,
+    s0/s1 = the source's two halves (an xmm's, or m128's)."""
+    dr = _xmm(ins.operands[0])
+    if dr is None:
+        raise Reject("%s: xmm destination required" % what)
+    out = ["{", "uint64_t d = lift_xmm[%d][0];" % dr]
+    sr = _xmm(ins.operands[1])
+    if sr is not None:
+        out.append("uint64_t s0 = lift_xmm[%d][0], s1 = lift_xmm[%d][1];" % (sr, sr))
+    elif ins.operands[1].type == X86_OP_MEM:
+        a = ea(ins.operands[1])
+        out.append("uint64_t s0 = rd64(c, %s), s1 = rd64(c, %s + 8);" % (a, a))
+    else:
+        raise Reject("%s: bad source" % what)
+    out.append(load)
+    return dr, out
+
+
+@handler("addsd", "subsd", "mulsd", "divsd", "minsd", "maxsd")
+def h_sd(ctx, ins):
+    """Scalar double: the low lane is the operation, the high lane is dst's, unchanged."""
+    op = ins.mnemonic[:3]
+    expr = {"add": "x.d + y.d", "sub": "x.d - y.d", "mul": "x.d * y.d", "div": "x.d / y.d",
+            "min": "x.d < y.d ? x.d : y.d", "max": "x.d > y.d ? x.d : y.d"}[op]
+    dr, out = _xdst_or_mem_src(ins, ins.mnemonic,
+                               "{ union { uint64_t u; double d; } x, y; x.u = d; y.u = s0; "
+                               "x.d = " + expr + "; d = x.u; }")
+    out += ["lift_xmm[%d][0] = d;" % dr, "}"]
+    return out
+
+
+_CMP_PRED = {"eq": "x == y", "lt": "x < y", "le": "x <= y", "unord": "x != x || y != y",
+             "neq": "!(x == y)", "nlt": "!(x < y)", "nle": "!(x <= y)", "ord": "x == x && y == y"}
+
+
+def _cmp_pd(ins, pred):
+    dr = _xmm(ins.operands[0])
+    if dr is None:
+        raise Reject("%s: xmm destination required" % ins.mnemonic)
+    sr = _xmm(ins.operands[1])
+    out = ["{"]
+    if sr is not None:
+        out.append("uint64_t s0 = lift_xmm[%d][0], s1 = lift_xmm[%d][1];" % (sr, sr))
+    elif ins.operands[1].type == X86_OP_MEM:
+        a = ea(ins.operands[1])
+        out.append("uint64_t s0 = rd64(c, %s), s1 = rd64(c, %s + 8);" % (a, a))
+    else:
+        raise Reject("%s: bad source" % ins.mnemonic)
+    out.append("uint64_t d0 = lift_xmm[%d][0], d1 = lift_xmm[%d][1], r0 = 0, r1 = 0;" % (dr, dr))
+    out.append("union { uint64_t u; double d; } a, b;")
+    for i, (dh, sh) in enumerate(((0, 0), (1, 1))):
+        out.append("a.u = lift_xmm[%d][%d]; b.u = s%d;" % (dr, dh, sh))
+        out.append("{ double x = a.d, y = b.d; r%d = (%s) ? 0xffffffffffffffffull : 0; }" % (i, pred))
+    out.append("lift_xmm[%d][0] = r0; lift_xmm[%d][1] = r1;" % (dr, dr))
+    out.append("}")
+    return out
+
+
+@handler("cmpeqpd", "cmpltpd", "cmplepd", "cmpunordpd", "cmpneqpd", "cmpnltpd", "cmpnlepd", "cmpordpd")
+def h_cmp_pd(ctx, ins):
+    return _cmp_pd(ins, _CMP_PRED[ins.mnemonic[3:-2]])
+
+
+@handler("ucomisd", "comisd")
+def h_ucomisd(ctx, ins):
+    """Compare the low doubles: ZF/PF/CF as the architecture defines (unordered: all three set),
+    OF/SF/AF cleared.  The signalling comisd raises on a NaN; the handler treats it as ucomisd."""
+    dr, out = _xdst_or_mem_src(
+        ins, ins.mnemonic,
+        "{ union { uint64_t u; double d; } x, y; x.u = d; y.u = s0; "
+        "c->of = 0; c->sf = 0; c->af = 0; "
+        "c->pf = (x.d != x.d) || (y.d != y.d); c->cf = c->pf || x.d < y.d; c->zf = c->pf || x.d == y.d; }")
+    return out + ["}"]
+
+
+@handler("ucomiss", "comiss")
+def h_ucomiss(ctx, ins):
+    dr, out = _xdst_or_mem_src(
+        ins, ins.mnemonic,
+        "{ union { uint64_t u; float f[2]; } x, y; x.u = d; y.u = s0; "
+        "c->of = 0; c->sf = 0; c->af = 0; "
+        "c->pf = (x.f[0] != x.f[0]) || (y.f[0] != y.f[0]); c->cf = c->pf || x.f[0] < y.f[0]; "
+        "c->zf = c->pf || x.f[0] == y.f[0]; }")
+    return out + ["}"]
+
+
+@handler("pextrw")
+def h_pextrw(ctx, ins):
+    """pextrw r32, xmm, imm8: the selected 16-bit lane, zero-extended."""
+    dst, src, imm = ins.operands
+    sr = _xmm(src)
+    if sr is None or imm.type != X86_OP_IMM:
+        raise Reject("pextrw: xmm source and an immediate lane")
+    i = imm.imm & 7
+    half, lane = i // 4, i % 4
+    return ["{ uint64_t h = lift_xmm[%d][%d]; %s }" % (sr, half, put(dst, 4, "(uint32_t)((h >> %d) & 0xffffu)" % (16 * lane)))]
+
+
+# ---- the rest of the scalar-double set msvcr71's atan/exp/log/pow use
+
+@handler("cvtsi2sd", "cvtsi2ss")
+def h_cvtsi2s(ctx, ins):
+    """cvtsi2sd/ss xmm, r/m32: the integer converted into the low lane; the high lane is unchanged."""
+    dr = _xmm(ins.operands[0])
+    if dr is None:
+        raise Reject("%s: xmm destination required" % ins.mnemonic)
+    src = ins.operands[1]
+    if src.type == X86_OP_MEM:
+        sv = "rd32(c, %s)" % ea(src)
+    else:
+        sv = get(src, 4)
+    if ins.mnemonic == "cvtsi2sd":
+        return ["{ union { uint64_t u; double d; } cvt; cvt.d = (double)(int32_t)(%s); "
+                "lift_xmm[%d][0] = cvt.u; }" % (sv, dr)]
+    return ["{ union { uint64_t u; float f[2]; } cvt; cvt.u = lift_xmm[%d][0]; "
+            "cvt.f[0] = (float)(int32_t)(%s); lift_xmm[%d][0] = cvt.u; }" % (dr, sv, dr)]
+
+
+@handler("cmpeqsd", "cmpltsd", "cmplesd", "cmpunordsd", "cmpneqsd", "cmpnltsd", "cmpnlesd", "cmpordsd")
+def h_cmp_sd(ctx, ins):
+    """Scalar double compare: the low lane is an all-ones/all-zeros mask, the high lane is dst's."""
+    return _cmp_sd(ins)
+
+
+@handler("cmpeqss", "cmpltss", "cmpless", "cmpunordss", "cmpneqss", "cmpnltss", "cmpnless", "cmpordss")
+def h_cmp_ss(ctx, ins):
+    """Scalar float compare (cmpeqss...), same shape as the double one."""
+    op = _CMP_PRED[ins.mnemonic[3:-2]]
+    dr = _xmm(ins.operands[0])
+    if dr is None:
+        raise Reject("%s: xmm destination required" % ins.mnemonic)
+    src = ins.operands[1]
+    if _xmm(src) is not None:
+        sv = "lift_xmm[%d][0]" % _xmm(src)
+    elif src.type == X86_OP_MEM:
+        sv = "rd32(c, %s)" % ea(src)
+    else:
+        raise Reject("%s: bad source" % ins.mnemonic)
+    return ["{ union { uint32_t u; float f; } x, y; x.u = (uint32_t)lift_xmm[%d][0]; y.u = (uint32_t)(%s); "
+            "float a = x.f, b = y.f; "
+            "lift_xmm[%d][0] = (lift_xmm[%d][0] & 0xffffffff00000000ull) | "
+            "((%s) ? 0xffffffffull : 0ull); }" % (dr, sv, dr, dr, op.replace("x", "a").replace("y", "b"))]
+
+
+def _cmp_sd(ins):
+    dr = _xmm(ins.operands[0])
+    if dr is None:
+        raise Reject("%s: xmm destination required" % ins.mnemonic)
+    src = ins.operands[1]
+    if _xmm(src) is not None:
+        sv = "lift_xmm[%d][0]" % _xmm(src)
+    elif src.type == X86_OP_MEM:
+        sv = "rd64(c, %s)" % ea(src)
+    else:
+        raise Reject("%s: bad source" % ins.mnemonic)
+    op = _CMP_PRED[ins.mnemonic[3:-2]]
+    return ["{ union { uint64_t u; double d; } x, y; x.u = lift_xmm[%d][0]; y.u = %s; "
+            "double a = x.d, b = y.d; "
+            "lift_xmm[%d][0] = (%s) ? 0xffffffffffffffffull : 0ull; }" %
+            (dr, sv, dr, op.replace("x", "a").replace("y", "b"))]
+
+
+@handler("paddq", "psubq")
+def h_paddq(ctx, ins):
+    """64-bit lane add/sub on xmm or MMX."""
+    op = "+" if ins.mnemonic == "paddq" else "-"
+    if _xmm(ins.operands[0]) is None:
+        d, out = _mm_begin(ins, ins.mnemonic)
+        return _mm_end(d, out, ["a.u = a.u %s b.u;" % op])
+    dr = _xmm(ins.operands[0])
+    sr = _xmm(ins.operands[1])
+    if sr is not None:
+        s0, s1 = "lift_xmm[%d][0]" % sr, "lift_xmm[%d][1]" % sr
+    elif ins.operands[1].type == X86_OP_MEM:
+        a = ea(ins.operands[1])
+        s0, s1 = "rd64(c, %s)" % a, "rd64(c, %s + 8)" % a
+    else:
+        raise Reject("%s: bad source" % ins.mnemonic)
+    return ["lift_xmm[%d][0] = lift_xmm[%d][0] %s %s; lift_xmm[%d][1] = lift_xmm[%d][1] %s %s;" %
+            (dr, dr, op, s0, dr, dr, op, s1)]
+
+
+@handler("pshufd")
+def h_pshufd(ctx, ins):
+    """pshufd xmm, xmm/m128, imm8: the four dwords permuted."""
+    dst, src, imm = ins.operands
+    dr = _xmm(dst)
+    if dr is None or imm.type != X86_OP_IMM:
+        raise Reject("pshufd: xmm destination and an immediate")
+    n = imm.imm & 0xff
+    lanes = [(n >> (2 * i)) & 3 for i in range(4)]
+    sr = _xmm(src)
+    out = ["{"]
+    if sr is not None:
+        out.append("uint64_t s0 = lift_xmm[%d][0], s1 = lift_xmm[%d][1];" % (sr, sr))
+    elif src.type == X86_OP_MEM:
+        a = ea(src)
+        out.append("uint64_t s0 = rd64(c, %s), s1 = rd64(c, %s + 8);" % (a, a))
+    else:
+        raise Reject("pshufd: bad source")
+    out.append("union { uint64_t u; uint32_t d[4]; } q, r; uint32_t v[4];")
+    out.append("q.u = s0; v[0] = q.d[0]; v[1] = q.d[1]; q.u = s1; v[2] = q.d[0]; v[3] = q.d[1];")
+    out.append("r.d[0] = v[%d]; r.d[1] = v[%d]; r.d[2] = v[%d]; r.d[3] = v[%d];" % tuple(lanes))
+    out.append("lift_xmm[%d][0] = r.d[0] | ((uint64_t)r.d[1] << 32);" % dr)
+    out.append("lift_xmm[%d][1] = r.d[2] | ((uint64_t)r.d[3] << 32);" % dr)
+    out.append("}")
+    return out
+
+
+def _pcmp(ins, what, lane, op, cast=None):
+    """pcmpeq/pcmpgt on packed lanes (xmm, or MMX when the destination is mm).  cast is the signed type
+    name for a pcmpgt (the unions hold unsigned members)."""
+    lane_bytes = {"b": 1, "w": 2, "d": 4}[lane]
+
+    def cmp(src):
+        if cast:
+            return "(%s)a.%s[i] %s (%s)%s.%s[i]" % (cast, lane, op, cast, src, lane)
+        return "a.%s[i] %s %s.%s[i]" % (lane, op, src, lane)
+
+    if _xmm(ins.operands[0]) is None:
+        d, out = _mm_begin(ins, what)
+        body = "a.%s[i] = (%s) ? -1 : 0;" % (lane, cmp("b"))
+        out.append("for (int i = 0; i < %d; i++) { %s }" % (8 // lane_bytes, body))
+        return _mm_end(d, out, [])
+    dr = _xmm(ins.operands[0])
+    sr = _xmm(ins.operands[1])
+    out = ["{"]
+    if sr is not None:
+        out.append("uint64_t s0 = lift_xmm[%d][0], s1 = lift_xmm[%d][1];" % (sr, sr))
+    elif ins.operands[1].type == X86_OP_MEM:
+        a = ea(ins.operands[1])
+        out.append("uint64_t s0 = rd64(c, %s), s1 = rd64(c, %s + 8);" % (a, a))
+    else:
+        raise Reject("%s: bad source" % what)
+    ts = {"b": "uint8_t", "w": "uint16_t", "d": "uint32_t"}[lane]
+    per = 8 // lane_bytes
+    out.append("union { uint64_t u; %s v[%d]; } a, b;" % (ts, per))
+    for half in (0, 1):
+        out.append("a.u = lift_xmm[%d][%d]; b.u = s%d;" % (dr, half, half))
+        e = lambda src: ("(%s)a.v[i] %s (%s)%s.v[i]" % (cast, op, cast, src)) if cast else \
+            ("a.v[i] %s %s.v[i]" % (op, src))
+        out.append("for (int i = 0; i < %d; i++) a.v[i] = (%s) ? -1 : 0;" % (per, e("b")))
+        out.append("lift_xmm[%d][%d] = a.u;" % (dr, half))
+    out.append("}")
+    return out
+
+
+@handler("pcmpeqb", "pcmpeqw", "pcmpeqd")
+def h_pcmpeq(ctx, ins):
+    return _pcmp(ins, ins.mnemonic, ins.mnemonic[-1], "==")
+
+
+@handler("pcmpgtb", "pcmpgtw", "pcmpgtd")
+def h_pcmpgt(ctx, ins):
+    lane = ins.mnemonic[-1]
+    return _pcmp(ins, ins.mnemonic, lane, ">", {"b": "int8_t", "w": "int16_t", "d": "int32_t"}[lane])
+
+
+@handler("pmovmskb")
+def h_pmovmskb(ctx, ins):
+    """pmovmskb r32, xmm: the 16 bytes' sign bits packed into the register."""
+    dst, src = ins.operands
+    sr = _xmm(src)
+    if sr is None:
+        raise Reject("pmovmskb: xmm source required")
+    return ["{ uint64_t h0 = lift_xmm[%d][0], h1 = lift_xmm[%d][1]; uint32_t m = 0; "
+            "for (int i = 0; i < 8; i++) { if (h0 & (0x80ull << (8 * i))) m |= 1u << i; "
+            "if (h1 & (0x80ull << (8 * i))) m |= 1u << (i + 8); } "
+            "%s }" % (sr, sr, put(dst, 4, "(uint32_t)m"))]
+
+
+@handler("pinsrw")
+def h_pinsrw(ctx, ins):
+    """pinsrw xmm/mm, r32/m16, imm8: the selected 16-bit lane replaced."""
+    dst, src, imm = ins.operands
+    dm, dr = _mm(dst), _xmm(dst)
+    if imm.type != X86_OP_IMM:
+        raise Reject("pinsrw: immediate lane required")
+    v = "rd16(c, %s)" % ea(src) if src.type == X86_OP_MEM else "(%s & 0xffffu)" % get(src, 4)
+    if dm is not None:
+        i = imm.imm & 3
+        return ["{ union { uint64_t u; uint16_t w[4]; } a; a.u = c->mm[%d]; a.w[%d] = (uint16_t)(%s); "
+                "c->mm[%d] = a.u; %s }" % (dm, i, v, dm, MMX_TOUCH)]
+    if dr is None:
+        raise Reject("pinsrw: xmm or mm destination required")
+    i = imm.imm & 7
+    half, lane = i // 4, i % 4
+    return ["{ union { uint64_t u; uint16_t w[4]; } a; a.u = lift_xmm[%d][%d]; a.w[%d] = (uint16_t)(%s); "
+            "lift_xmm[%d][%d] = a.u; }" % (dr, half, lane, v, dr, half)]
+
+
+@handler("cvtdq2pd")
+def h_cvtdq2pd(ctx, ins):
+    """cvtdq2pd xmm, xmm/m64: the two low dwords converted to doubles (the result's high lane is the
+    conversion of the source's second dword)."""
+    dr = _xmm(ins.operands[0])
+    if dr is None:
+        raise Reject("cvtdq2pd: xmm destination required")
+    src = ins.operands[1]
+    if _xmm(src) is not None:
+        sv = "lift_xmm[%d][0]" % _xmm(src)
+    elif src.type == X86_OP_MEM:
+        sv = "rd64(c, %s)" % ea(src)
+    else:
+        raise Reject("cvtdq2pd: bad source")
+    return ["{ union { uint64_t u; int32_t i[2]; } q; union { uint64_t u; double d; } r; "
+            "q.u = %s; r.d = (double)q.i[0]; lift_xmm[%d][0] = r.u; "
+            "r.d = (double)q.i[1]; lift_xmm[%d][1] = r.u; }" % (sv, dr, dr)]
+
+
+@handler("cvtsd2si", "cvttsd2si", "cvtsd2ss", "cvtss2sd")
+def h_cvt_from_sd(ctx, ins):
+    """The scalar conversions pow and friends use.  cvtsd2si rounds with RC = nearest (the MXCSR the
+    runtime reports); the values it sees are integral, where that is the same as the truncation of
+    cvttsd2si."""
+    m = ins.mnemonic
+    dst, src = ins.operands
+    if _xmm(src) is not None:
+        sv = "lift_xmm[%d][0]" % _xmm(src)
+    elif src.type == X86_OP_MEM:
+        sv = "rd%d(c, %s)" % (64 if m in ("cvtsd2si", "cvttsd2si", "cvtsd2ss") else 32, ea(src))
+    else:
+        raise Reject("%s: bad source" % m)
+    dr = _xmm(dst)
+    if m in ("cvtsd2si", "cvttsd2si"):
+        if dr is not None:
+            raise Reject("%s: an integer destination" % m)
+        return ["{ union { uint64_t u; double d; } q; q.u = %s; %s }" %
+                (sv, put(dst, 4, "(uint32_t)(int32_t)q.d"))]
+    if dr is None:
+        raise Reject("%s: xmm destination required" % m)
+    if m == "cvtsd2ss":
+        return ["{ union { uint64_t u; double d; } q; union { uint64_t u; float f[2]; } r; "
+                "q.u = %s; r.u = lift_xmm[%d][0]; r.f[0] = (float)q.d; lift_xmm[%d][0] = r.u; }" % (sv, dr, dr)]
+    return ["{ union { uint64_t u; float f[2]; } q; union { uint64_t u; double d; } r; "
+            "q.u = %s; r.d = (double)q.f[0]; lift_xmm[%d][0] = r.u; }" % (sv, dr)]
+
+
+@handler("pmaxsw", "pminsw", "pmaxub", "pminub")
+def h_pminmax(ctx, ins):
+    """Packed signed-word / unsigned-byte min and max, xmm or MMX."""
+    m = ins.mnemonic
+    lane = "w" if m.endswith("sw") else "b"
+    signed = m.endswith("sw")
+    lane_bytes = 2 if lane == "w" else 1
+    cmp_op = (">" if "max" in m else "<")
+    ts = {("w", True): "int16_t", ("w", False): "uint16_t", ("b", False): "uint8_t"}[lane, signed]
+    ts = "int16_t" if signed else ("uint16_t" if lane == "w" else "uint8_t")
+
+    def expr(a, b):
+        return "a.v[i] %s b.v[i] ? a.v[i] : b.v[i]" % cmp_op if cmp_op == ">" else \
+               "a.v[i] %s b.v[i] ? a.v[i] : b.v[i]" % cmp_op
+
+    if _xmm(ins.operands[0]) is None:
+        d, out = _mm_begin(ins, m)
+        out.append("union { uint64_t u; %s v[%d]; } r;" % (ts, 8 // lane_bytes))
+        out.append("for (int i = 0; i < %d; i++) r.v[i] = %s;" % (8 // lane_bytes, expr("a", "b")))
+        out.append("a.u = r.u;")
+        return _mm_end(d, out, [])
+    dr = _xmm(ins.operands[0])
+    sr = _xmm(ins.operands[1])
+    out = ["{"]
+    if sr is not None:
+        out.append("uint64_t s0 = lift_xmm[%d][0], s1 = lift_xmm[%d][1];" % (sr, sr))
+    elif ins.operands[1].type == X86_OP_MEM:
+        a = ea(ins.operands[1])
+        out.append("uint64_t s0 = rd64(c, %s), s1 = rd64(c, %s + 8);" % (a, a))
+    else:
+        raise Reject("%s: bad source" % m)
+    per = 8 // lane_bytes
+    out.append("union { uint64_t u; %s v[%d]; } a, b, r;" % (ts, per))
+    for half in (0, 1):
+        out.append("a.u = lift_xmm[%d][%d]; b.u = s%d;" % (dr, half, half))
+        out.append("for (int i = 0; i < %d; i++) r.v[i] = %s;" % (per, expr("a", "b")))
+        out.append("lift_xmm[%d][%d] = r.u;" % (dr, half))
+    out.append("}")
+    return out
