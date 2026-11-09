@@ -62,6 +62,7 @@ extern int g_nmods;
 extern const char *g_game_dir;
 
 Module *host_find_module(const char *name);          /* by file name, any case; NULL */
+uint32_t host_system_module_base(const char *name);  /* a fake HLE module handle for kernel32/user32/... */
 Module *host_module_by_base(uint32_t base);
 uint32_t host_export(Module *m, const char *name);   /* 0 when absent */
 uint32_t host_export_ord(Module *m, uint32_t ord);

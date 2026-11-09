@@ -88,7 +88,7 @@ H(GetModuleHandleA)
     char n[512];
     host_cstr(a[0], n, sizeof n);
     Module *m = host_find_module(n);
-    return m ? m->base : 0;
+    return m ? m->base : host_system_module_base(n);
 }
 
 static const char *module_name(uint32_t h)
@@ -1011,6 +1011,9 @@ H(DebugBreak) { UNUSED; return 0; }
 H(GetTimeFormatA) { UNUSED; return 0; }   /* caller falls back to its default format */
 H(GetDateFormatA) { UNUSED; return 0; }
 
+H(InitializeCriticalSectionAndSpinCount) { UNUSED; return 1; }
+H(SetCriticalSectionSpinCount) { UNUSED; return 0; }
+H(TryEnterCriticalSection) { UNUSED; return 1; }
 H(GetProfileIntA) { UNUSED; return a[2]; }
 H(GetPrivateProfileIntA) { UNUSED; return a[3]; }
 
@@ -1274,6 +1277,9 @@ const HleDef hle_kernel32[] = {
     {K, "DebugBreak", 0, STDCALL, DebugBreak},
     {K, "GetTimeFormatA", 6, STDCALL, GetTimeFormatA},
     {K, "GetDateFormatA", 6, STDCALL, GetDateFormatA},
+    {K, "InitializeCriticalSectionAndSpinCount", 2, STDCALL, InitializeCriticalSectionAndSpinCount},
+    {K, "SetCriticalSectionSpinCount", 2, STDCALL, SetCriticalSectionSpinCount},
+    {K, "TryEnterCriticalSection", 1, STDCALL, TryEnterCriticalSection},
     {K, "GetProfileIntA", 3, STDCALL, GetProfileIntA},
     {K, "GetPrivateProfileIntA", 4, STDCALL, GetPrivateProfileIntA},
     {K, "GetPrivateProfileStringA", 6, STDCALL, GetPrivateProfileStringA},

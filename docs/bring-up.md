@@ -51,3 +51,33 @@ library. The next step is a full lift:
 The first run should be done without `--dead-frames` to get past the compiler, then with the
 continuation list (`lift/aux_continuations.txt`) for C++ exceptions. The drop list from the
 full lift is the lifter work queue; the import report is the HLE work queue.
+
+## 2026-11-09 — the exe entry reaches the MSVC 7.1 CRT
+
+The startup library (runtime + core + exe) is 33,100 entries / 22 MB and builds in about ten
+minutes. Running it with the plugins stubbed:
+
+```bash
+MAXPAYNE2_DATA=/tmp/mp2-data ./build/mp2host "$MP2_GAME_DIR" \
+    --lib build-lift/libstartup.dylib --no-plugins --frames 1
+```
+
+The first attempt stopped at `msvcr71.dll+0x21a2`: an internal CRT start-up helper that only the
+gap scan finds. `--no-gap` is now limited to `mfc71.dll`; the CRT DLLs are scanned fully (3 s).
+
+The next attempts exposed two HLE gaps that are specific to MP2's newer CRT:
+
+1. **`GetModuleHandleA("kernel32.dll")` must not return NULL.** MSVC 7.1 checks for the Vista
+   FLS API with `GetModuleHandleA`/`GetProcAddress`. Returning NULL made the CRT take a path
+   that calls an uninitialised function pointer (the `call_guest(0)` above). The host now
+   returns a fake HLE module base for system DLLs, and `GetProcAddress("Fls*")` deliberately
+   returns NULL so the CRT uses its TLS fallback (as on XP).
+2. **`InitializeCriticalSectionAndSpinCount`** is imported by `msvcr71` and was missing; it now
+   succeeds (the runtime's critical-section fast path is a no-op in this single-threaded host).
+
+With those, the entry point runs the CRT's locale/encoding setup
+(`MultiByteToWideChar`, `GetStringTypeW`, `LCMapStringW`, `GetSystemTimeAsFileTime`) and stops at
+`msvcr71.dll+0x4b01c`, a pointer into `.data` reached from the CRT's initializer table. That is
+the current frontier. It is the point where the emulator oracle is needed: compare the table and
+the `_initterm` callback sequence against the reference run, then either fix the loader's table
+relocation or the HLE that feeds it.

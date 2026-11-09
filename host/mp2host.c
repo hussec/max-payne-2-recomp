@@ -337,6 +337,7 @@ static const struct { const char *name, *upper; uint32_t base; } FAKE_DLLS[] = {
     {"ws2_32.dll", "WS2_32.DLL", 0x7E090000}, {"ole32.dll", "OLE32.DLL", 0x7E0A0000},
     {"oleaut32.dll", "OLEAUT32.DLL", 0x7E0B0000}, {"shlwapi.dll", "SHLWAPI.DLL", 0x7E0C0000},
     {"user32.dll", "USER32.DLL", 0x7E0D0000}, {"gdi32.dll", "GDI32.DLL", 0x7E0E0000},
+    {"kernel32.dll", "KERNEL32.DLL", 0x7E000000},
 };
 /* Load order: runtime, engine, plugins, support, video.  The D3D8 driver is loaded on demand by the
  * engine (LoadLibraryA), exactly as on Windows; binkw32 is loaded up front because the driver imports it. */
@@ -363,6 +364,14 @@ Module *host_find_module(const char *name)
         if (strcasecmp(g_mods[i]->name, name) == 0)
             return g_mods[i];
     return NULL;
+}
+
+uint32_t host_system_module_base(const char *name)
+{
+    for (size_t i = 0; i < sizeof FAKE_DLLS / sizeof *FAKE_DLLS; i++)
+        if (strcasecmp(FAKE_DLLS[i].name, name) == 0)
+            return FAKE_DLLS[i].base;
+    return 0;
 }
 
 Module *host_module_by_base(uint32_t base)
@@ -807,6 +816,10 @@ static void host_call_guest(CPU *c, uint32_t addr)
         host_hle(c, (addr - STUB_BASE) / STUB_STRIDE);
         return;
     }
+    if (lifted(addr)) {                       /* a target the translator could not see as lifted */
+        L.host_call(c, addr, STUB_BASE);
+        return;
+    }
     host_fatal("guest code at %s is not lifted (reached from lifted code; [esp] %s)", host_module_at(addr),
                host_module_at(r32(c->r[ESP])));
 }
@@ -1057,6 +1070,11 @@ uint32_t host_get_proc_address(uint32_t h, uint32_t name)
         return m ? host_export_ord(m, name) : 0;
     char n[512];
     host_cstr(name, n, sizeof n);
+    /* MSVC 7.1 probes for the Vista FLS API through GetProcAddress.  Declining makes its CRT
+     * use the TLS fallback, which is what it does on XP and what the guest's own code expects. */
+    if (!strcmp(n, "FlsAlloc") || !strcmp(n, "FlsGetValue") || !strcmp(n, "FlsSetValue") ||
+        !strcmp(n, "FlsFree"))
+        return 0;
     if (m)
         return host_export(m, n);
     for (size_t i = 0; i < sizeof FAKE_DLLS / sizeof *FAKE_DLLS; i++)
