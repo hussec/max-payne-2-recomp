@@ -881,8 +881,13 @@ def _live_after(ctx, insns, blocks):
 _UNCOND = {"jmp", "ret", "retf", "int3", "hlt", "ud2", "int", "iret", "iretd"}
 
 
+_LOOP_MNEMS = {"loop", "loope", "loopne"}
+
+
 def _is_jcc(mnem):
-    return mnem in _JCC
+    # LOOP/LOOPE/LOOPNE are conditional branches for block discovery too, even though their
+    # condition is not a plain flag test (ECX != 0 plus ZF).
+    return mnem in _JCC or mnem in _LOOP_MNEMS
 
 
 def _is_uncond(ins):
