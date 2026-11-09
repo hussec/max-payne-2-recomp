@@ -22,8 +22,8 @@ files or generated C.
 | Census of all 27 modules (imports/exports/RTTI/opcodes) | done |
 | x86-32 → C lifter on MP2 binaries | `rlmfc.dll`: 1,370/1,400 real functions lifted after adding `int3`/`ud2` support; the remaining one is data decoded as code |
 | Loader (map/relocate/link all 27 images) | **done**: all images map at their assigned bases, 7,284 imports resolve, 904 become HLE stubs; `tests/test_loader.py` compares the mapped images with the PE files |
-| Full module lift (exe + engine + plugins + runtime) | pipeline ready; a startup build (runtime + core + exe) is the next run |
-| Win32 / D3D8 / DirectSound / DirectInput HLE | ported from the Max Payne 1 host; `docs/hle-coverage.md` lists the 305 handled and 599 open stubs |
+| Full module lift (exe + engine + plugins + runtime) | **built**: 67,033 entries / 49 MB; all 27 DllMains run and the exe entry point executes |
+| Win32 / D3D8 / DirectSound / DirectInput HLE | ported and extended for MSVC 7.1 (SHLWAPI, locale, native mem*, dialog/menu); `docs/hle-coverage.md` is the current queue |
 | Metal renderer, SDL3 audio/input | reused from the Max Payne 1 project; D3D8 capture path unchanged |
 | Bink movies | planned (lift `binkw32` or decode with FFmpeg) |
 | Startup dialog bypass + launcher | planned |
