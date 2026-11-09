@@ -11,11 +11,13 @@ from .modules import Module, ROOT
 FUNCTIONS_PY = ROOT / "lift" / "functions.py"
 
 
-def inventory_one(module: Module, path: Path, out_dir: Path) -> Path:
+def inventory_one(module: Module, path: Path, out_dir: Path, no_gap: bool = False) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = Path(module.name).stem.lower()
     out = out_dir / (stem + "_functions.json")
     cmd = [sys.executable, str(FUNCTIONS_PY), str(path), "-o", str(out)]
+    if no_gap:
+        cmd.append("--no-gap")
     print("+ " + " ".join(cmd), flush=True)
     subprocess.run(cmd, check=True, cwd=ROOT)
     return out
@@ -33,5 +35,7 @@ def run_inventory(game: str | Path | None, modules: list[Module],
         if path is None:
             print("skip %s (not present)" % m.rel)
             continue
-        done[m.rel] = inventory_one(m, path, out_dir)
+        # The MSVC runtime DLLs have thousands of exports and are almost entirely reachable
+        # from them; a full gap scan turns a 17-second inventory into tens of minutes.
+        done[m.rel] = inventory_one(m, path, out_dir, no_gap=(m.group == "runtime"))
     return done

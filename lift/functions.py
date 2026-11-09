@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Function inventory for one x86-32 PE module (M5 lifter spike).
 
-Usage: functions.py <module.dll> [--base HEX] [-o lift-out/<module>_functions.json]
+Usage: functions.py <module.dll> [--base HEX] [-o lift-out/<module>_functions.json] [--no-gap]
+
+--no-gap: skip the gap scan (unreferenced code discovery).  The runtime DLLs are large and
+almost entirely reachable from their thousands of exports; this keeps their inventory to a
+few seconds instead of tens of minutes.  Game modules use the full scan.
 
 --base maps the image at that base (default: the emulator's load base, see modbases.py).
 Seeds function entries from exports, the PE entry point, RTTI vtable slots (same
@@ -903,7 +907,7 @@ def analyze(img, entry, known, queried=None):
     return rec, sorted(new_entries)
 
 
-def inventory(path, base=None):
+def inventory(path, base=None, gap=True):
     img = Image(path, base)
     exports = img.export_entries()
     slots = rtti_vtable_slots(img)
@@ -937,6 +941,8 @@ def inventory(path, base=None):
         if new_at != at_all:
             at_all = new_at
             continue
+        if not gap:
+            break
         strict = not has_base_relocs(img.pe)
         anchors = sorted(e for e in recs if e not in gap_found) if strict else ()
         gaps = gap_scan(img, recs, known, cache, strict, anchors) - seeds - at_all - gap_found
@@ -1318,7 +1324,7 @@ def main():
     out = "lift-out/%s_functions.json" % stem
     if "-o" in args:
         out = args[args.index("-o") + 1]
-    img, exports, functions, slots, entry_va = inventory(path, base)
+    img, exports, functions, slots, entry_va = inventory(path, base, gap="--no-gap" not in args)
     result = build_output(img, exports, functions, slots, entry_va)
     d = os.path.dirname(out)
     if d:
