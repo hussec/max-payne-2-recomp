@@ -19,6 +19,9 @@ typedef struct {
     uint32_t flags;
 } LiftEntry;
 
+/* Minimal SSE register file (see lift/ops_sse.py): [register][64-bit half]. */
+extern uint64_t lift_xmm[16][2];
+
 extern const LiftEntry lift_table[];
 extern const unsigned lift_table_len;
 

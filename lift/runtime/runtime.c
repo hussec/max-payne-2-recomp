@@ -9,6 +9,8 @@
 #include <string.h>
 #include "runtime.h"
 
+uint64_t lift_xmm[16][2];
+
 static void (*lift_find(uint32_t target))(CPU *)
 {
     unsigned lo = 0, hi = lift_table_len;
