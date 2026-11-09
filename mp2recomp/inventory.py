@@ -35,7 +35,8 @@ def run_inventory(game: str | Path | None, modules: list[Module],
         if path is None:
             print("skip %s (not present)" % m.rel)
             continue
-        # The MSVC runtime DLLs have thousands of exports and are almost entirely reachable
-        # from them; a full gap scan turns a 17-second inventory into tens of minutes.
-        done[m.rel] = inventory_one(m, path, out_dir, no_gap=(m.group == "runtime"))
+        # MFC71 has 6,443 exports and is almost entirely reachable from them; its unreferenced-
+        # code scan takes tens of minutes.  msvcr71/msvcp71 are small enough to scan fully and
+        # their CRT start-up reaches internal helpers that the export seeds do not.
+        done[m.rel] = inventory_one(m, path, out_dir, no_gap=(m.name.lower() == "mfc71.dll"))
     return done

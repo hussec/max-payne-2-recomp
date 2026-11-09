@@ -1476,8 +1476,15 @@ int main(int argc, char **argv)
 
     /* mpemu.boot(with_exe=True): the DLLs, then the exe, then the imports of all of them */
     for (size_t i = 0; i < sizeof GAME_DLLS / sizeof *GAME_DLLS; i++) {
-        if (no_plugins && (!strncasecmp(GAME_DLLS[i], "X_", 2) || strstr(GAME_DLLS[i], "MFC.dll")))
-            continue;                       /* a bring-up run with the exe's X_* imports stubbed */
+        if (no_plugins) {
+            static const char *keep[] = {"msvcr71.dll", "msvcp71.dll", "mfc71.dll", "oleacc.dll",
+                                         "rlmfc.dll", "grphmfc.dll", "e2mfc.dll", "sndmfc.dll", "eax.dll"};
+            size_t k = 0;
+            while (k < sizeof keep / sizeof *keep && strcasecmp(GAME_DLLS[i], keep[k]))
+                k++;
+            if (k == sizeof keep / sizeof *keep)
+                continue;                   /* a bring-up run with the plugin/support imports stubbed */
+        }
         char path[1024], name[64];
         const char *slash = strrchr(GAME_DLLS[i], '/');
         snprintf(name, sizeof name, "%s", slash ? slash + 1 : GAME_DLLS[i]);

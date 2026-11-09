@@ -88,7 +88,7 @@ def main(argv=None):
         inv = inv_dir / (stem + "_functions.json")
         print("[%d/%d] inventory of %s" % (i, len(mods), m.rel), flush=True)
         cmd = [sys.executable, HERE / "functions.py", p, "-o", inv]
-        if m.group == "runtime":
+        if m.name.lower() == "mfc71.dll":
             cmd.append("--no-gap")   # MFC71 has 6k exports; a full gap scan is very slow
         run(cmd)
         specs += ["--module", "%s:%s" % (p, inv)]

@@ -523,3 +523,14 @@ def h_fnclex(ctx, ins):
 @handler("fwait", "wait")
 def h_fwait(ctx, ins):
     return []
+
+
+@handler("fdecstp", "fincstp")
+def h_stack_pointer(ctx, ins):
+    """FDECSTP/FINCSTP: rotate TOP without touching the register values or tags.  Flush the
+    block's x87 locals first, then change c->top; the next x87 instruction re-anchors."""
+    out = []
+    if ctx.x87 is not None:
+        ctx.x87.flush(out)
+    out.append("c->top = (c->top %s 1u) & 7u;" % ("+" if ins.mnemonic == "fincstp" else "-"))
+    return out

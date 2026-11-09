@@ -74,7 +74,8 @@ say "Checking the game files"
 
 if [ $SKIP_LIFT = 0 ]; then
     say "Recompiling the game (this takes a while)"
-    "$VENV/bin/python" -m mp2recomp lift --game "$GAME" --group all --clean
+    # shellcheck disable=SC2086
+    "$VENV/bin/python" -m mp2recomp lift --game "$GAME" --group all $CLEAN
 else
     say "Reusing the lifted library"
     [ -f "$ROOT/build-lift/liblifted_game.dylib" ] || fail "no build-lift/liblifted_game.dylib to reuse"
