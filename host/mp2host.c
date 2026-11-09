@@ -1319,19 +1319,17 @@ static void usage(void)
     fprintf(stderr, "usage: mp2host GAME_DIR --lib LIB [--trace FILE] [--data-dir DIR] [--frames N] [--window]\n"
                     "       [--intro skip|play] [--game-mode fullscreen|windowed] [--capture DIR --capture-frames N,...]\n"
                     "       [--audio device|null|off] [--audio-wav FILE] [--input F:ACTION,...] [--anchor TEXT]\n"
-                    "       [--anchor-frames N] [--view hor+|stretch] [--resolution WxH] [--sim-fps N]\n"
-                    "       [--pad modern|classic] [--pad-look N] [--pad-invert]\n"
+                    "       [--anchor-frames N] [--resolution WxH] [--sim-fps N] [--pad modern|classic]\n"
+                    "       [--pad-look N] [--pad-invert] [--load-all] [--dump-images DIR] [--import-report FILE]\n"
                     "  --window: show the game in a Metal window and play it with keyboard and mouse (until the window\n"
-                    "  is closed or --frames N); --capture: write those frames as MPD3 streams (frame_NNN.mpd3); --audio: sound\n"
-                    "  on the default device (the default with --window), mixed silently in real time, or none; --input: scripted\n"
-                    "  input as run_init.py's (key=DIK hex, keyup=, move=dx;dy, wheel=, button=n, buttonup=, focus=0|1;\n"
-                    "  \"@F\" frames count from the frame that first opens a file named like --anchor TEXT); --view: the 3D\n"
-                    "  view on a wide back buffer, widened (Hor+, the default) or the game's 4:3 view stretched;\n"
-                    "  --resolution: the display mode to run at, one the adapter offers (saved in the data dir's Video\n"
-                    "  Settings, as the launcher's); --sim-fps: a virtual clock that advances 1/N s per frame (deterministic\n"
-                    "  runs at a chosen frame rate; sound off unless --audio is given, then cursors follow the mixer); --pad: the game\n"
-                    "  controller's layout (host/gamepad.c), --pad-look its aim speed (px/s, default 1008), --pad-invert\n"
-                    "  vertical look inverted\n");
+                    "  is closed or --frames N); --capture: write those frames as MPD3 streams (frame_NNN.mpd3); --audio:\n"
+                    "  sound on the default device (the default with --window), mixed silently in real time, or none;\n"
+                    "  --input: scripted input (key=DIK hex, keyup=, move=dx;dy, wheel=, button=n, buttonup=, focus=0|1;\n"
+                    "  \"@F\" frames count from the frame that first opens a file named like --anchor TEXT); --resolution:\n"
+                    "  the display mode to run at (saved in the data dir's Video Settings); --sim-fps: a virtual clock that\n"
+                    "  advances 1/N s per frame; --load-all: also map the on-demand D3D8 driver (for --dump-images);\n"
+                    "  --dump-images: write every mapped image as DIR/<module>.bin after linking; --import-report: write\n"
+                    "  every stub import and whether a host handler serves it.\n");
     exit(2);
 }
 
@@ -1340,7 +1338,7 @@ char g_cmdline[256] = "\"C:\\MaxPayne2\\maxpayne2.exe\" -nodialog";
 int main(int argc, char **argv)
 {
     const char *libpath = NULL, *trace = NULL, *dump_dir = NULL, *import_report = NULL;
-    int window = 0, intro = -1, audio = -3;
+    int window = 0, intro = -1, audio = -3, load_all = 0;
     const char *game_mode = NULL, *audio_wav = NULL;
     uint32_t res_w = 0, res_h = 0;
     int pad_modern = 1, pad_invert = 0;
@@ -1423,6 +1421,8 @@ int main(int argc, char **argv)
             dump_dir = argv[++i];
         else if (!strcmp(argv[i], "--import-report") && i + 1 < argc)
             import_report = argv[++i];
+        else if (!strcmp(argv[i], "--load-all"))
+            load_all = 1;
         else
             usage();
     }
@@ -1479,6 +1479,11 @@ int main(int argc, char **argv)
         snprintf(name, sizeof name, "%s", slash ? slash + 1 : GAME_DLLS[i]);
         ci_join(path, sizeof path, g_game_dir, (char *[]){(char *)GAME_DLLS[i]}, 1);
         load_module(path, name, 0);
+    }
+    if (load_all) {                          /* include the on-demand D3D8 driver (for --dump-images) */
+        char path[1024];
+        ci_join(path, sizeof path, g_game_dir, (char *[]){"e2driver/e2_d3d8_driver_mfc.dll"}, 1);
+        load_module(path, "e2_d3d8_driver_mfc.dll", 0);
     }
     {
         char path[1024];

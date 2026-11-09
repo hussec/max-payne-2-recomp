@@ -34,6 +34,9 @@ def _iat_rvas(pe):
     for ent in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []):
         for imp in ent.imports:
             out.add(imp.address - pe.OPTIONAL_HEADER.ImageBase)
+    for ent in getattr(pe, "DIRECTORY_ENTRY_DELAY_IMPORT", []):
+        for imp in ent.imports:
+            out.add(imp.address - pe.OPTIONAL_HEADER.ImageBase)
     return out
 
 
@@ -53,8 +56,8 @@ class LoaderImageTests(unittest.TestCase):
         cls.out.mkdir()
         env = dict(os.environ, MAXPAYNE2_DATA=str(Path(cls.tmp.name) / "data"))
         r = subprocess.run([str(HOST), str(cls.check.folder), "--lib", str(LIB),
-                            "--dump-images", str(cls.out)],
-                           capture_output=True, text=True, env=env, timeout=300)
+                            "--load-all", "--dump-images", str(cls.out)],
+                           capture_output=True, text=True, env=env, timeout=300, check=False)
         if r.returncode:
             raise AssertionError("mp2host --dump-images failed (%d):\n%s\n%s" % (
                 r.returncode, r.stdout[-3000:], r.stderr[-3000:]))
@@ -71,16 +74,16 @@ class LoaderImageTests(unittest.TestCase):
     def test_size_base_and_header(self):
         for m in MODULES:
             path = self.out / (m.name.lower() + ".bin")
-            pe = pefile.PE(str(self.check.paths[m.rel]), fast_load=True)
+            pe = pefile.PE(str(self.check.paths[m.rel]))
             img = path.read_bytes()
-            self.assertEqual(len(img), pe.OPTIONAL_HEADER.SizeOfImage,
-                             "%s: SizeOfImage" % m.rel)
+            want = (pe.OPTIONAL_HEADER.SizeOfImage + 0xFFF) & ~0xFFF
+            self.assertEqual(len(img), want, "%s: rounded SizeOfImage" % m.rel)
             data = Path(self.check.paths[m.rel]).read_bytes()
             self.assertEqual(img[:0x200], data[:0x200], "%s: PE headers" % m.rel)
 
     def test_sections_have_the_file_bytes(self):
         for m in MODULES:
-            pe = pefile.PE(str(self.check.paths[m.rel]), fast_load=True)
+            pe = pefile.PE(str(self.check.paths[m.rel]))
             img = (self.out / (m.name.lower() + ".bin")).read_bytes()
             data = Path(self.check.paths[m.rel]).read_bytes()
             fix = _fixups(pe)
@@ -109,7 +112,7 @@ class LoaderImageTests(unittest.TestCase):
     def test_first_relocation_is_applied(self):
         checked = 0
         for m in MODULES:
-            pe = pefile.PE(str(self.check.paths[m.rel]), fast_load=True)
+            pe = pefile.PE(str(self.check.paths[m.rel]))
             delta = MODULE_BASES[m.name.lower()] - pe.OPTIONAL_HEADER.ImageBase
             fix = _fixups(pe)
             if not delta or not fix:
@@ -126,7 +129,7 @@ class LoaderImageTests(unittest.TestCase):
 
     def test_every_iat_slot_is_bound(self):
         for m in MODULES:
-            pe = pefile.PE(str(self.check.paths[m.rel]), fast_load=True)
+            pe = pefile.PE(str(self.check.paths[m.rel]))
             img = (self.out / (m.name.lower() + ".bin")).read_bytes()
             for ent in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []):
                 for imp in ent.imports:

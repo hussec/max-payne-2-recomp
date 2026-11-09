@@ -1,0 +1,25 @@
+# Continuation entries for x86c.DEAD_FRAMES, found by tools/continuations.py.
+# Current list: the core four + the exe.  Regenerate with all modules before a full
+# --dead-frames lift (the plugins and mfc71 have their own funclets).
+0x004014fa
+0x00402016
+0x00403114
+0x00403d67
+0x00403ede
+0x00404190
+0x0040dd71
+0x0040e29f
+0x0041b50f
+0x0041cd98
+0x0047b8a6
+0x100047e4
+0x10008e01
+0x1000dd27
+0x1000de4f
+0x1000eacb
+0x1000ee2b
+0x10406ac5
+0x10801c5f
+0x1082cd9e
+0x1083236a
+0x110038a4
