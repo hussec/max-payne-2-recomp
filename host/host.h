@@ -79,6 +79,8 @@ void host_note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   /*
 /* guest memory */
 static inline uint8_t *gptr(uint32_t a) { return g_cpu.mem + a; }
 uint32_t host_alloc(uint32_t size);                  /* Emu.alloc: 16-byte aligned, zeroed */
+uint32_t host_obj_alloc(uint32_t size);              /* the HLE object arena, outside the guest heap */
+void host_d3d8_check(void);                          /* MP2_CHECK_OBJ: verify every live D3D8 object's vtable */
 int host_free(uint32_t p);
 uint32_t host_put_cstr(const char *s, uint32_t extra);
 size_t host_cstr(uint32_t a, char *out, size_t cap);   /* Emu.cstr (limit 4096); returns the length */

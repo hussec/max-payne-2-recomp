@@ -188,12 +188,35 @@ static inline void w32(uint32_t a, uint32_t v) { memcpy(gptr(a), &v, 4); }
 static inline uint32_t r32(uint32_t a) { uint32_t v; memcpy(&v, gptr(a), 4); return v; }
 static inline uint16_t r16(uint32_t a) { uint16_t v; memcpy(&v, gptr(a), 2); return v; }
 
+/* The HLE's own objects (the D3D8 interfaces, DirectInput devices, ...) live in a private arena, not in the guest
+ * heap.  The engine is free to treat the heap as its own: it frees blocks and keeps writing through pointers into
+ * them (a pool pattern the Windows heap happens to tolerate), which clobbered the 16-byte D3D8 objects that had
+ * been allocated from a recycled block.  An interface object must stay valid for the life of the process (the
+ * engine keeps its pointer in its textures and maps), so it must not be inside memory any guest allocator hands
+ * out.  The arena sits in the unmapped gap between the guest heap (ends at 0x40000000) and mfc71 (0x5f400000). */
+#define OBJ_ARENA_BASE 0x50000000u
+#define OBJ_ARENA_SIZE 0x04000000u
+static uint32_t g_obj_next;
+
+uint32_t host_obj_alloc(uint32_t size)
+{
+    uint32_t p = g_obj_next ? g_obj_next : OBJ_ARENA_BASE;
+    size = (size + 15u) & ~15u;
+    if ((uint64_t)(p - OBJ_ARENA_BASE) + size > OBJ_ARENA_SIZE)
+        host_fatal("HLE object arena exhausted (%u bytes)", size);
+    g_obj_next = p + size;
+    memset(gptr(p), 0, size);
+    return p;
+}
+
 uint32_t host_alloc(uint32_t size)
 {
     if (size == 0)
         size = 1;
     int reused = 0;
     uint32_t p = L.heap_alloc(size, &reused);
+    if (getenv("MP2HOST_ALLOC"))
+        fprintf(stderr, "[alloc] %08x %u reused=%d\n", p, size, reused);
     if (!p)
         host_fatal("guest heap exhausted (alloc of %u bytes)", size);
     if (reused)
@@ -201,7 +224,12 @@ uint32_t host_alloc(uint32_t size)
     return p;
 }
 
-int host_free(uint32_t p) { return L.heap_free(p); }
+int host_free(uint32_t p)
+{
+    if (getenv("MP2HOST_ALLOC"))
+        fprintf(stderr, "[free] %08x\n", p);
+    return L.heap_free(p);
+}
 
 int host_heap_get(uint32_t p, uint32_t *size, uint32_t *cap) { return L.heap_get(p, size, cap); }
 void host_heap_resize(uint32_t p, uint32_t size)
@@ -779,6 +807,8 @@ static int host_hle(CPU *c, uint32_t idx)
     if (idx < 2)
         host_fatal("lifted code called the host's own stub %u (%s) from %s", idx, s->name, host_module_at(ret));
     const HleDef *d = s->def;
+    if (!strcmp(s->dll, "D3D8.DLL"))
+        host_d3d8_check();                    /* MP2_CHECK_OBJ: reports an object a guest write has overwritten */
     if (!d) {
         uint32_t a[6];
         for (int i = 0; i < 6; i++)
@@ -820,16 +850,12 @@ static void host_call_guest(CPU *c, uint32_t addr)
     }
     if (getenv("MP2HOST_VERBOSE")) {
         static int n;
-        if (n++ < 40)
-            fprintf(stderr, "[cg] target=%s return=%s eip=%08x esi=%08x edi=%08x lifted=%d n=%u e28709=%08x\n",
-                    host_module_at(addr), host_module_at(r32(c->r[ESP])), c->eip, c->r[ESI], c->r[EDI],
-                    lifted(addr), *L.table_len, L.table[28709].va);
-            if (n == 1) {
-                fprintf(stderr, "[tbl] ");
-                for (uint32_t a2 = 0x7c38b00cu; a2 < 0x7c38b028u; a2 += 4)
-                    fprintf(stderr, "%08x ", r32(a2));
-                fprintf(stderr, "\n");
-            }
+        if (n++ < 40) {                       /* host_module_at's buffer is reused: print one at a time */
+            const char *at = strdup(host_module_at(addr));
+            fprintf(stderr, "[cg] target=%s return=%s eip=%08x esi=%08x edi=%08x lifted=%d n=%u\n", at,
+                    host_module_at(r32(c->r[ESP])), c->eip, c->r[ESI], c->r[EDI], lifted(addr), *L.table_len);
+            free((void *)at);
+        }
     }
     if (getenv("MP2HOST_VERBOSE") && addr - STUB_BASE >= STUB_SIZE && addr >= HEAP_BASE && addr < HEAP_BASE + HEAP_SIZE) {
         fprintf(stderr, "[heap-object] around %08x:\n", addr);
@@ -1356,7 +1382,10 @@ static void bind_crt_helpers(void)
     Module *m = host_find_module("msvcr71.dll");
     if (!m)
         return;
-    static const char *names[] = {"memcpy", "memmove", "memset", "memcmp", "strlen"};
+    /* setjmp/longjmp are native so that a longjmp can unwind the host stack (see lift/runtime/crt.c);
+     * grphmfc's JPEG loader and the driver's error paths resume at a setjmp return point. */
+    static const char *names[] = {"memcpy", "memmove", "memset", "memcmp", "strlen",
+                                  "_setjmp", "_setjmp3", "longjmp"};
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
         uint32_t va = host_export(m, names[i]);
         if (va && L.crt_bind(names[i], va, m->base) >= 0 && getenv("MP2HOST_VERBOSE"))

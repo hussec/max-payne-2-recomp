@@ -112,11 +112,16 @@ static uint32_t bpp(uint32_t f)
     return 32;
 }
 
+static uint32_t block_bytes(uint32_t fmt)          /* 8 or 16 for a DXT format, otherwise 0 */
+{
+    return fmt == fourcc("DXT1") ? 8 : (fmt == fourcc("DXT2") || fmt == fourcc("DXT3") || fmt == fourcc("DXT4") ||
+                                       fmt == fourcc("DXT5")) ? 16 : 0;
+}
+
 /* level_layout: pitch and size of one level */
 static void level_layout(uint32_t w, uint32_t h, uint32_t fmt, uint32_t *pitch, uint32_t *size)
 {
-    uint32_t block = fmt == fourcc("DXT1") ? 8 : (fmt == fourcc("DXT2") || fmt == fourcc("DXT3") ||
-                                                 fmt == fourcc("DXT4") || fmt == fourcc("DXT5")) ? 16 : 0;
+    uint32_t block = block_bytes(fmt);
     if (block) {
         uint32_t bw = (w + 3) / 4 ? (w + 3) / 4 : 1, bh = (h + 3) / 4 ? (h + 3) / 4 : 1;
         *pitch = bw * block;
@@ -132,6 +137,7 @@ typedef struct { uint32_t w, h, pitch, size, ptr; } Level;
 typedef struct {
     uint32_t addr;
     int iface;
+    uint32_t device;                    /* the device a resource belongs to (GetDevice) */
     uint32_t w, h, fmt, usage, pool, ptr, pitch, container, length, fvf, ver;
     Level *chain;
     uint32_t nlevels;
@@ -145,6 +151,28 @@ static Obj **g_obj;                     /* open addressing on the address */
 static uint32_t g_obj_mask, g_obj_n;
 
 static uint32_t ohash(uint32_t a) { return (a >> 4) * 0x9E3779B1u; }
+
+/* MP2_CHECK_OBJ=1: every live interface object must still start with its interface's vtable.  A guest write
+ * into a recycled heap block once zeroed the objects; this finds the call after which it happens. */
+static void check_objs(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = getenv("MP2_CHECK_OBJ") != NULL;
+    if (!on || !g_obj)
+        return;
+    for (uint32_t i = 0; i <= g_obj_mask; i++)
+        if (g_obj[i]) {
+            Obj *o = g_obj[i];
+            uint32_t v;
+            memcpy(&v, gptr(o->addr), 4);
+            if (v != g_ifaces[o->iface].vtable)
+                fprintf(stderr, "[obj] CORRUPT 0x%x (%s) = 0x%08x, expected vtable 0x%08x\n", o->addr,
+                        g_ifaces[o->iface].name, v, g_ifaces[o->iface].vtable);
+        }
+}
+
+void host_d3d8_check(void) { check_objs(); }
 
 static Obj *obj(uint32_t a)
 {
@@ -210,9 +238,11 @@ static uint32_t vtable(int i)
 }
 
 /* new_obj: the object, then (the first time) its vtable; registered with hle_fast.c. The caller fills o. */
+static uint32_t g_device;               /* the device CreateDevice made: what every resource's GetDevice answers */
+
 static Obj *new_obj(int iface, uint32_t ptr, uint32_t fmt)
 {
-    uint32_t a = host_alloc(16);
+    uint32_t a = host_obj_alloc(16);          /* outside the guest heap: see host_obj_alloc */
     w32(a, vtable(iface));
     w32(a + 4, 1);
     Obj *o = calloc(1, sizeof *o);
@@ -220,6 +250,7 @@ static Obj *new_obj(int iface, uint32_t ptr, uint32_t fmt)
     o->iface = iface;
     o->ptr = ptr;
     o->fmt = fmt;
+    o->device = g_device;
     obj_put(o);
     host_fast_obj(a, g_ifaces[iface].fast_kind, ptr, fmt);
     return o;
@@ -235,6 +266,9 @@ static Obj *new_surface(uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage, ui
     }
     Obj *o = new_obj(I_SURFACE8, ptr, fmt);
     o->w = w, o->h = h, o->usage = usage, o->pool = pool, o->pitch = pitch, o->container = container;
+    if (getenv("MP2HOST_ALLOC"))
+        fprintf(stderr, "[surface] addr=%08x ptr=%08x pitch=%u %ux%u fmt=%u container=%08x\n",
+                o->addr, ptr, pitch, w, h, fmt, container);
     return o;
 }
 
@@ -269,6 +303,24 @@ H(QueryInterface)
     out32(a[2], 0);
     return E_NOINTERFACE;
 }
+
+/* every resource interface's GetDevice(this, ppDevice): the driver calls it to go from a surface to the
+ * device it then issues CopyRects/UpdateTexture on.  A no-op leaves the caller's pointer at the surface and
+ * the next virtual call lands past the end of the surface vtable (255.0f at 0x437f0000 in the 2003 driver). */
+H(GetDevice)
+{
+    UNUSED;
+    Obj *o = self(a[0], -1);
+    out32(a[1], o->device ? o->device : g_device);
+    return D3D_OK;
+}
+
+/* ValidateVertexShader / ValidatePixelShader: the d3d8.dll debug-runtime validators (the driver resolves both
+ * through GetProcAddress while creating its shader tables).  They report whether a shader program is well formed;
+ * this port has no shader validator, so a shader is accepted.  The driver declares them with the shader function
+ * pointer as the only argument, so they are cdecl and never write an out parameter (the real one's remaining
+ * arguments do not exist at that call site). */
+H(ValidateShader) { UNUSED; return D3D_OK; }
 
 H(Ok) { UNUSED; return D3D_OK; }
 H(NotAvailable) { UNUSED; return D3DERR_NOTAVAILABLE; }
@@ -387,6 +439,8 @@ H(CreateDevice)
     Obj *dev = new_obj(I_DEVICE8, 0, 0);
     dev->d3d = a[0];
     dev->hwnd = a[3];
+    dev->device = dev->addr;            /* resources made from here on answer GetDevice with it */
+    g_device = dev->addr;
     memcpy(dev->params, pp, sizeof pp);
     out32(a[6], dev->addr);
     return D3D_OK;
@@ -548,6 +602,83 @@ H(IbGetDesc)
 
 H(VbGetType) { UNUSED; return 6; }
 H(IbGetType) { UNUSED; return 7; }
+
+/* CopyRects(this, pSourceSurface, pSourceRects, cRects, pDestinationSurface, pDestPoints): the driver's texture
+ * upload (DRV_convertToDDS gets the level's surface, GetDevice, then CopyRects from its staging surface).  A NULL
+ * pSourceRects means the whole surface; a NULL pDestPoints means (0, 0) for every rect.
+ *
+ * Both sides must hold the same format (D3D8's rule, checked below), but that format can be block-compressed (the
+ * driver uploads DXT1 textures this way).  A rect is then a range of 4x4 blocks of 8 (DXT1) or 16 bytes, not of
+ * pixels: taking it as pixels would copy four times too many bytes per row and overrun the level's buffer, which is
+ * how the D3D8 object headers next to it were once destroyed.  Working in units -- one block, or one pixel when the
+ * format is uncompressed -- makes the row bytes exactly the surface's pitch / width relationship. */
+H(CopyRects)
+{
+    UNUSED;
+    Obj *src = self(a[1], I_SURFACE8);
+    Obj *dst = self(a[4], I_SURFACE8);
+    /* D3D8 requires the two surfaces to have the same format and returns D3DERR_INVALIDCALL otherwise.  The
+     * driver asks for a copy from a 16-bit surface into a DXT1 one at the end of DRV_convertToDDS; treating that
+     * as a pixel copy would write four times the destination's height in bytes (the 2003 runtime refuses it). */
+    if (src->fmt != dst->fmt)
+        return D3DERR_INVALIDCALL;
+    uint32_t n = a[3], blk = block_bytes(dst->fmt);
+    uint32_t upx = blk ? 4 : 1, ubits = blk ? blk : bpp(dst->fmt) / 8;   /* pixels per unit, bytes per unit */
+    if (a[2] && !n)
+        return D3D_OK;
+    for (uint32_t i = 0; i < (a[2] ? n : 1u); i++) {
+        int32_t r[4], pt[2] = {0, 0};
+        if (a[2])
+            memcpy(r, gptr(a[2] + 16 * i), 16);
+        else
+            r[0] = 0, r[1] = 0, r[2] = (int32_t)src->w, r[3] = (int32_t)src->h;
+        if (a[5])
+            memcpy(pt, gptr(a[5] + 8 * i), 8);
+        if (r[2] <= r[0] || r[3] <= r[1])
+            continue;
+        int64_t sx = r[0] / upx, sy = r[1] / upx;                       /* the rect in units */
+        int64_t w = ((int64_t)r[2] - r[0] + upx - 1) / upx;
+        int64_t h = ((int64_t)r[3] - r[1] + upx - 1) / upx;
+        int64_t dx = pt[0] / upx, dy = pt[1] / upx;
+        int64_t src_w = ((int64_t)src->w + upx - 1) / upx, src_h = ((int64_t)src->h + upx - 1) / upx;
+        int64_t dst_w = ((int64_t)dst->w + upx - 1) / upx, dst_h = ((int64_t)dst->h + upx - 1) / upx;
+        /* clip to both surfaces, in units, so a copy can never leave the buffers */
+        if (dx < 0)
+            sx -= dx, w += dx, dx = 0;
+        if (dx + w > dst_w)
+            w = dst_w - dx;
+        if (sx < 0)
+            dx -= sx, w += sx, sx = 0;
+        if (sx + w > src_w)
+            w = src_w - sx;
+        if (w <= 0)
+            continue;
+        uint32_t bytes = (uint32_t)(w * ubits);
+        for (int64_t j = 0; j < h; j++) {
+            int64_t ty = dy + j, fy = sy + j;
+            if (ty < 0 || ty >= dst_h || fy < 0 || fy >= src_h)
+                continue;
+            memcpy(gptr(dst->ptr + (uint32_t)ty * dst->pitch + (uint32_t)dx * ubits),
+                   gptr(src->ptr + (uint32_t)fy * src->pitch + (uint32_t)sx * ubits), bytes);
+        }
+    }
+    if (dst->container)
+        touch(self(dst->container, I_TEXTURE8));
+    return D3D_OK;
+}
+
+/* UpdateTexture(this, pSourceTexture, pDestinationTexture): every level of the source copied into the destination. */
+H(UpdateTexture)
+{
+    UNUSED;
+    Obj *s = self(a[1], I_TEXTURE8), *d = self(a[2], I_TEXTURE8);
+    for (uint32_t i = 0; i < s->nlevels && i < d->nlevels; i++) {
+        uint32_t n = s->chain[i].size < d->chain[i].size ? s->chain[i].size : d->chain[i].size;
+        memcpy(gptr(d->chain[i].ptr), gptr(s->chain[i].ptr), n);
+    }
+    touch(d);
+    return D3D_OK;
+}
 
 /* ---------------------------------------------------------------- the capture (d3d8.py start_capture, the Recorder's
  * capture paths and d3dcap.Writer): the MPD3 records of what the game draws, to a sink (a file, or the renderer). C's
@@ -1120,7 +1251,10 @@ static const struct { int iface; const char *name; HleFn fn; } SPECIAL[] = {
     {I_TEXTURE8, "GetLevelCount", GetLevelCount}, {I_TEXTURE8, "GetLevelDesc", GetLevelDesc},
     {I_TEXTURE8, "GetSurfaceLevel", GetSurfaceLevel}, {I_TEXTURE8, "LockRect", TexLockRect},
     {I_TEXTURE8, "GetType", TexGetType},
+    {I_TEXTURE8, "GetDevice", GetDevice}, {I_SURFACE8, "GetDevice", GetDevice},
+    {I_VB8, "GetDevice", GetDevice}, {I_IB8, "GetDevice", GetDevice},
     {I_SURFACE8, "LockRect", SurfLockRect}, {I_SURFACE8, "GetDesc", SurfGetDesc},
+    {I_DEVICE8, "CopyRects", CopyRects}, {I_DEVICE8, "UpdateTexture", UpdateTexture},
     {I_VB8, "Lock", BufLock}, {I_VB8, "GetDesc", VbGetDesc}, {I_VB8, "GetType", VbGetType},
     {I_IB8, "Lock", BufLock}, {I_IB8, "GetDesc", IbGetDesc}, {I_IB8, "GetType", IbGetType},
 };
@@ -1135,6 +1269,8 @@ __attribute__((constructor)) static void build_table(void)
     /* d3d8.dll exports DebugSetMute undecorated and the driver's thunk at
      * e2_d3d8_driver_mfc.dll+0x2cce4 pushes the flag, calls and then `pop ecx`: cdecl, one arg. */
     hle_d3d8[n++] = (HleDef){D, "DebugSetMute", 1, CDECL, Ok};
+    hle_d3d8[n++] = (HleDef){D, "ValidateVertexShader", 0, CDECL, ValidateShader};
+    hle_d3d8[n++] = (HleDef){D, "ValidatePixelShader", 0, CDECL, ValidateShader};
     for (int i = 0; i < NIFACES; i++)
         for (const Meth *m = g_ifaces[i].m; m->name; m++) {
             HleFn fn = Ok;
