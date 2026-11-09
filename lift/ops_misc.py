@@ -21,7 +21,7 @@ MMX (CPU.mm, see lift/runtime/cpu.h): movq mm,m64 / movq m64,mm / movq mm,mm and
 handled: nothing the M5 targets (R_Memory::set/copy) uses it.
 """
 import x86c
-from x86c import Reject, X86_OP_MEM, X86_OP_REG, _ops, _opsize, ea, handler
+from x86c import Reject, X86_OP_IMM, X86_OP_MEM, X86_OP_REG, _jump_stmt, _ops, _opsize, ea, handler
 
 
 @handler("cpuid")
@@ -153,6 +153,22 @@ def h_orps(ctx, ins):
 @handler("int")
 def h_int(ctx, ins):
     raise Reject("int: software interrupt (emulator-only)")
+
+
+@handler("loop", "loope", "loopne")
+def h_loop(ctx, ins):
+    """LOOP/LOOPE/LOOPNE: decrement ECX (flags unchanged), branch if ECX != 0 and the ZF
+    condition holds.  MSVC 7.1 CRT code uses these; a linear sweep can also meet them as data,
+    which is harmless if the block is unreachable."""
+    (op,) = _ops(ins, 1)
+    if op.type != X86_OP_IMM:
+        raise Reject("loop: indirect target")
+    cond = "c->r[ECX] != 0"
+    if ins.mnemonic == "loope":
+        cond += " && c->zf"
+    elif ins.mnemonic == "loopne":
+        cond += " && !c->zf"
+    return ["c->r[ECX] -= 1;", _jump_stmt(ctx, cond, op.imm & 0xffffffff)]
 
 
 @handler("int3")
