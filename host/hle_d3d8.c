@@ -513,6 +513,8 @@ H(SurfGetDesc)
 {
     UNUSED;
     Obj *s = self(a[0], I_SURFACE8);
+    /* D3DSURFACE_DESC: Format, Type (D3DRTYPE_SURFACE = 1), Usage, Pool, Size (the level's
+     * pitch * height), MultiSampleType, Width, Height. */
     uint32_t v[8] = {s->fmt, 1, s->usage, s->pool, s->pitch * s->h, 0, s->w, s->h};
     memcpy(gptr(a[1]), v, 32);
     return D3D_OK;

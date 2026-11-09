@@ -41,6 +41,9 @@ lifter/runtime/host was vendored into `lift/` and `host/` under MIT (see `NOTICE
 - **Exceptions:** `tools/continuations.py` scans MP2's FuncInfo/scope tables; 22 continuations are
   in `lift/aux_continuations.txt` (core + exe). `--dead-frames` is opt-in. See
   `docs/exceptions.md`.
+- **Engine reached:** the startup dialog is gone (see below); the run now creates the D3D8
+  device, plays the Bink intro movie (MMX colour converters lifted, binkw32's internal `memcpy`
+  bound to the native helper) and enters the driver's texture/surface set-up.
 - **Tests:** 18/18 pass with `MP2_GAME_DIR` set:
   `python -m unittest discover -s tests -v`.
 - **Packaging** scripts exist (`make-app.sh`, `tools/package_app.sh`, `play.sh`), but the full
@@ -48,42 +51,50 @@ lifter/runtime/host was vendored into `lift/` and `host/` under MIT (see `NOTICE
 
 ## Current frontier
 
-The full 27-module library is **67,152 entries / 49 MB**.  `mp2host` loads every module,
-runs every DllMain successfully, calls the real exe entry `0x4d34f0`, lets MFC create its
-window, loads `e2driver/e2_d3d8_driver_mfc.dll`, and runs the D3D8 capability sweep
-(`CheckDeviceFormat`, EnumAdapterModes, …).  It then reaches the **MP2 startup dialog** and
-exits cleanly with code 0 instead of starting a level:
+The full 27-module library is **67,206 entries / 49 MB**.  `mp2host` loads every module, runs
+every DllMain, calls the real exe entry `0x4d34f0`, lets MFC create its window, loads
+`e2driver/e2_d3d8_driver_mfc.dll`, creates the D3D8 device, plays the **Bink intro movie**
+(frames decoded and copied into a 640x480 texture, DirectSound buffer playing) and then enters
+the driver's texture/surface set-up (`0x114232a0`).
+
+**The startup dialog is solved.**  It was not an HLE problem: the exe's `-nodialog` clears the
+"dialog enabled" byte `0x53e8ab` (default 1 in `.data`), and `CMaxPayneApp` then asks `0x40aad0`
+whether the saved Video Settings exist.  The key is
+`HKCU\Software\Remedy Entertainment\Max Payne 2` (**with spaces**); the host had seeded
+`...\MaxPayne2`, so the check failed and the dialog was built through
+`CreateDialogIndirectParamA`.  With `APP_KEY` fixed the run goes straight from the driver step
+`0x401490` to the engine step `0x403d90`.
+
+### The current failure
 
 ```
-[dialog] template=0056cc98   (Sans Serif dialog, CDialog::DoModal path)
-process exit code 0: no fault
+mp2host: fatal: guest code at 0x437f0000 is not lifted (reached from lifted code; [esp] 0x204d2ec0)
 ```
 
-`CreateDialogIndirectParamA` is still a stub returning NULL, so `InitInstance` takes an error
-path.  `-nodialog` is parsed (`0x4042c0`: `-nodialog` clears the flag at `0x53e8ab`) and the
-registry is seeded under `HKCU\Software\Remedy Entertainment\MaxPayne2\Video Settings`, but
-the game still constructs a dialog (the flag's polarity/usage is not yet confirmed).
-
-Two experiments were tried and reverted:
-
-- native override of `f_00403650` (the whole `InitInstance` step 1): skipping it leaves app
-  state uninitialised and later calls a null function pointer;
-- returning a fake HWND from `CreateDialogIndirectParamA`: MFC still treats the modal as
-  failed.
+`0x437f0000` is the float `255.0f` used as a code pointer: a structure the driver reads is not
+what it expects.  The last D3D8 calls are `IDirect3DTexture8::GetSurfaceLevel`,
+`IDirect3DSurface8::GetDesc`, `GetDevice`; the guest stack carries
+`e2_d3d8_driver_mfc.dll+0x2254b` (after `0x229394`, the texture upload).
 
 Next steps, in order:
 
-1. Determine whether the dialog is the **startup settings** dialog or an **error** dialog.
-   Instrument `CreateDialogIndirectParamA` with a host backtrace and read the app flags at
-   `0x556850`/`0x53e8ab`; or break on the MFC dialog proc `0x5f418f20`.
-2. If it is the settings dialog, either implement the dialog template/controls in
-   `hle_winsys` (MFC `CDialog` needs a real HWND and modal loop), or bypass step 1 natively
-   while reproducing only its essential work (command-line parse, driver enumeration and
-   selection, saved resolution).
-3. Then `0x401490` (driver setup) and `0x403d90` (engine setup) run; expect the next missing
-   HLE import or a dropped driver function (SSE/3DNow support is in `lift/ops_sse.py`).
-4. When the frame function `0x4028a0` is entered, the host's entry hook starts the frame loop
-   and one frame can be captured with `--frames 1`/`--capture`.
+1. Check the `D3DSURFACE_DESC` the driver reads after `GetDesc` (`host/hle_d3d8.c`): the fields
+   are documented now (Type is `D3DRTYPE_SURFACE` = 1) and were checked; look instead at what
+   the driver does with the level pointer `GetSurfaceLevel` returns.
+2. Lift the two driver functions still dropped nearby: `0x1142f553` (`psraw`, `packuswb` — two
+   more MMX ops) and `0x1142f6a1` (`jmp eax`, an indirect dispatcher that needs `find_switch`
+   help or an explicit target list).
+3. The driver's 3DNow!-heavy routines (software vertex processing) still drop on memory-operand
+   forms (`pfmul mm, [mem]`, `pfacc`, `pfrcp`, `pfrcpit1/2`, `pfrsqrt`, `pfrsqit1`) and a few
+   unresolved jump tables; extend `lift/ops_sse.py`'s `pf*` handlers to memory operands and add
+   the missing ops when a run reaches them.
+4. Then `0x4028a0` (the frame function) and one captured frame with `--frames 1`.
+
+### A general limitation to fix
+
+`NORETURN_TARGETS` lists 26 driver throw helpers by hand.  A second pass in the inventory (a
+function with no reachable `ret` that calls a known-noreturn target is itself noreturn) would
+remove the list and catch the wrappers in other modules.
 
 ## Important addresses
 
@@ -96,7 +107,9 @@ Next steps, in order:
 | `CMaxPayneApp::Run` | `0x403f70` |
 | frame function (entry hook) | `0x4028a0` |
 | `CMaxPayneGameWindow` vtable | `0x4e6bac` |
-| registry key | `HKCU\Software\Remedy Entertainment\MaxPayne2` |
+| registry key | `HKCU\Software\Remedy Entertainment\Max Payne 2` (spaces!) |
+| startup dialog gate | `0x401400`; `0x40aad0` = saved settings complete |
+| `-nodialog` byte | `0x53e8ab` (1 = dialog enabled, default) |
 | guest cwd | `C:\MaxPayne2` |
 
 ## Commands
@@ -128,7 +141,9 @@ writes the stub/handler list; `MP2HOST_VERBOSE=1` logs load/stub progress.
 
 ## Recent commits
 
-`3b1bbf3` CRT frontier docs, `fed669f` CRT HLE fixes, `2e7d673` plan status, `fffcedf`
+`315fb8e` binkw32 memcpy binding, `7c214df` noreturn helpers, `86b1d4f` MMX lanes,
+`99aa4f1` the Max Payne 2 settings key, `c02c351` coverage refresh, `20dcd7e` startup-dialog
+milestone, and older: `3b1bbf3` CRT frontier docs, `fed669f` CRT HLE fixes, `2e7d673` plan status, `fffcedf`
 verification, `94434f4` CRT gap scan/x87, `c02f4ec` `--no-plugins`, `d0d7899` architecture,
 `f0f31e1` HLE coverage, `6f69d02` continuations, `66255ed` runtime inventory speedup,
 `3a0b2c0` tests/packaging, `bb69b5f` host port, `70c38f2` lifter/CLI, `6b70bdf` plan/layout.

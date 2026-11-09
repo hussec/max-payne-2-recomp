@@ -110,3 +110,44 @@ Incremental full rebuilds are now cheap: `build_game.py` only deletes the object
 
 Next after the rebuild: run without `--no-plugins`, and follow the first missing import or
 dropped-function address.  The D3D8 driver is the next major subsystem.
+
+## 2026-11-10 — past the startup dialog: the engine and the Bink intro
+
+The run had been stopping at the MFC startup dialog because `CreateDialogIndirectParamA` was
+the NULL stub.  The dialog was a symptom, not the cause: `-nodialog` clears the "dialog enabled"
+byte (`0x53e8ab`, default 1 in `.data`), and `CMaxPayneApp` then asks `0x40aad0` whether the
+saved Video Settings are complete before skipping the dialog.  `0x40aad0` reads
+`HKCU\Software\Remedy Entertainment\Max Payne 2\Video Settings` — **with spaces** — while the
+host seeded `...\MaxPayne2`.  The registry store showed the game itself creating
+`max payne 2\video settings` next to the empty seeded key, which settled it.
+
+With `APP_KEY` corrected, `0x40aad0` finds `Driver`, `Display Width/Height`,
+`Display Bits Per Pixel`, `CPU Driver` and `HW Acceleration Level`, and `InitInstance` goes
+straight from the driver step (`0x401490`) to the engine step (`0x403d90`) without any dialog.
+From there the run:
+
+1. creates the D3D8 device and enumerates formats,
+2. opens the intro movie with Bink (two worker threads it never gets, since the host is
+   single-threaded: `CreateThread` logs them and returns a handle),
+3. decodes frames and copies them into a 640x480 texture (`LockRect`/`UnlockRect`),
+4. starts the DirectSound buffer for the movie audio,
+5. enters the driver's texture/surface set-up (`0x114232a0`) — which was dropped for a
+   throwing static initialiser followed by a jump table (see `NORETURN_TARGETS`),
+6. then calls `0x437f0000` (the float 255.0f) as code.
+
+Two translator additions were needed before this: the MMX integer lanes binkw32's colour
+converters use (`movd`, `paddw/paddsw/psubusw`, `pmullw/pmulhw`, `por/pxor`, the shifts,
+`punpck*`), and binding binkw32's internal `memcpy` (`RVA 0x65b0`, reached through a runtime
+function table) to the native helper — `lift_crt_bind` now keeps one site per (address, base)
+pair, so msvcr71's import and binkw32's copy both use `crt_memcpy`.
+
+### The current frontier: `0x437f0000`
+
+A call to `0x437f0000` is a call through a float, so a structure the driver reads is not what it
+expects.  The last D3D8 calls are `IDirect3DTexture8::GetSurfaceLevel`,
+`IDirect3DSurface8::GetDesc` and `GetDevice`, and the guest stack has
+`e2_d3d8_driver_mfc.dll+0x2254b` (right after `0x229394`, the texture upload) on it.  The next
+step is to trace what the driver does with the level pointer `GetSurfaceLevel` returns (the
+`D3DSURFACE_DESC` fields were checked: Type = 1 is `D3DRTYPE_SURFACE`, Size = pitch*height), and
+to look at the two driver functions still dropped in that area (`0x1142f553`, which needs `psraw`/`packuswb`, and
+`0x1142f6a1`, a `jmp eax` dispatcher).
