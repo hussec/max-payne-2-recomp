@@ -642,6 +642,10 @@ def h_jmp(ctx, ins):
         return ["lift_jump(c, rd32(c, 0x%xu));" % slot, "return;"]
     if ins.address in ctx.switches:
         return _switch_stmts(ctx, ins)
+    if op.type == X86_OP_MEM and not op.mem.base and not op.mem.index:
+        # `jmp dword ptr [abs]`: a tail jump through a global function pointer that is not an
+        # IAT slot (the engine's driver/plugin hooks).  [esp] is our caller's return address.
+        return ["lift_jump(c, %s);" % get(op, 4), "return;"]
     if op.type == X86_OP_MEM and op.mem.base and not op.mem.index and not op.mem.segment:
         # `jmp [reg+disp]` is how MSVC compiles a virtual tail call (`mov edx,[ecx]; jmp [edx+N]`):
         # the frame is gone and [esp] is our caller's return address, as for an import tail jump. A
