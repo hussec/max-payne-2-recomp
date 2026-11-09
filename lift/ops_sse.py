@@ -611,7 +611,7 @@ def h_mmx_pandn(ctx, ins):
     return _mm_bits(ins, "pandn", "a.u = ~a.u & b.u;")
 
 
-def _mm_shift(ins, what, width, op):
+def _mm_shift(ins, what, width, op, signed=False):
     d = _mm_dst(ins.operands[0], what)
     out = ["{"]
     if ins.operands[1].type == X86_OP_IMM:
@@ -621,7 +621,10 @@ def _mm_shift(ins, what, width, op):
         out.append("unsigned n = (unsigned)(c0 & 0xffffu);")
     out.append("union { uint64_t u; uint16_t w[4]; uint32_t d[2]; } a;")
     out.append("a.u = c->mm[%d];" % d)
-    if width == 16:
+    if width == 16 and signed:
+        out.append("for (int i = 0; i < 4; i++) a.w[i] = n >= 16 ? ((int16_t)a.w[i] < 0 ? 0xffffu : 0) : "
+                   "(uint16_t)((int16_t)a.w[i] >> n);")
+    elif width == 16:
         out.append("for (int i = 0; i < 4; i++) a.w[i] = n >= 16 ? 0 : (uint16_t)(a.w[i] %s n);" % op)
     elif width == 32:
         out.append("for (int i = 0; i < 2; i++) a.d[i] = n >= 32 ? 0 : a.d[i] %s n;" % op)
@@ -651,6 +654,22 @@ def h_mmx_psllq(ctx, ins):
 @handler("psrlw")
 def h_mmx_psrlw(ctx, ins):
     return _mm_shift(ins, "psrlw", 16, ">>")
+
+
+@handler("psraw")
+def h_mmx_psraw(ctx, ins):
+    return _mm_shift(ins, "psraw", 16, ">>", signed=True)
+
+
+@handler("packuswb")
+def h_mmx_packuswb(ctx, ins):
+    """Pack a's four words then b's four, saturated to unsigned bytes."""
+    d, out = _mm_begin(ins, "packuswb")
+    body = []
+    for i in range(4):
+        body.append("a.b[%d] = (uint8_t)(a.w[%d] > 255 ? 255 : a.w[%d] < 0 ? 0 : a.w[%d]);" % (i, i, i, i))
+        body.append("a.b[%d] = (uint8_t)(b.w[%d] > 255 ? 255 : b.w[%d] < 0 ? 0 : b.w[%d]);" % (i + 4, i, i, i))
+    return _mm_end(d, out, body)
 
 
 @handler("psrld")
