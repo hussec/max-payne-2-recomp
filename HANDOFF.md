@@ -48,37 +48,35 @@ lifter/runtime/host was vendored into `lift/` and `host/` under MIT (see `NOTICE
 
 ## Current frontier
 
-The startup run:
+**The real exe entry point now runs.**  The startup library (runtime + core + exe, 33,108
+entries) passes msvcr71's DllMain, MFC71's start-up and the CRT initializer table, then calls
+`maxpayne2.exe!0x4d34f0`.  The first failure there is the expected plugin boundary:
 
-```bash
-MAXPAYNE2_DATA=/tmp/mp2-data ./build/mp2host "$MP2_GAME_DIR" \
-    --lib build-lift/libstartup.dylib --no-plugins --frames 1
+```
+unimplemented import X_SHAREDDBMFC.DLL!??0X_SharedDBIdentifier@@QAE@XZ
+(called from maxpayne2.exe+0xe011b)
 ```
 
-reaches MSVC 7.1 CRT start-up (locale/encoding code, `GetSystemTimeAsFileTime`).  Accurate
-diagnostics (the old `host_fatal` printed two `host_module_at` results through one static
-buffer, so target and return address looked identical) show:
+Fixed on the way here:
 
-- `_initterm` (`msvcr71+0x1da3`) walks the table at RVA `0x4b01c`.  The first initializer,
-  `0x7c341161`, calls `msvcr71+0x34d7a`.
-- `0x7c34d7a` was **dropped** by the lifter because it contains `movapd` (SSE).  The game
-  modules are x87-only, but the CRT is not.
-- `lift/ops_sse.py` now models the SSE forms the CRT uses (`movapd/movaps/movdqa/movdqu/
-  movups/movupd`, `movsd/movss`, `unpck*`, zeroing `xorps/xorpd/pxor`, `stmxcsr/ldmxcsr`)
-  with a small `lift_xmm` register file.  `0x7c34d7a` and `0x7c341161` lift cleanly.
-- `0x7c34b01c` is a second CRT initializer helper that the linear walk of `f_7c34af54`
-  swallowed; it is in `lift/aux_continuations.txt` and is now in the table.
+- `movapd`/`stmxcsr`/`unpcklpd` (CRT helpers) via `lift/ops_sse.py` + `lift_xmm`.
+- `msvcr71+0x34d7a` and the initializer-table helper `0x7c34b01c` (aux entry).
+- Direct calls to non-lifted targets now use `lift_call_ret`, so native/other-module
+  implementations are found; before, `lift_guest` bypassed both.
+- Native `memcpy/memmove/memset/memcmp/strlen` in `lift/runtime/crt.c`, bound by name in
+  `mp2host` (msvcr71's versions are jump-table code the lifter drops).
+- `SHLWAPI!PathFindExtensionA` and the rest of MFC's path helpers; en-US UI locale calls.
 
-The rebuild with SSE is the current in-flight step.  Run it again afterwards; the next missing
-import or dropped function names the next task.  After the exe entry point is reached, the
-`X_*` stubs become the failures, so the next large step is:
+The full 27-module lift is running now (`build_game.py --groups all --skip-inventory`).
+When it finishes:
 
 ```bash
-.venv/bin/python -m mp2recomp lift --group all --lib build-lift/liblifted_game.dylib
+MAXPAYNE2_DATA=/tmp/mp2-data ./build/mp2host "$MP2_GAME_DIR"     --lib build-lift/liblifted_game.dylib --frames 1
 ```
 
-followed by a run without `--no-plugins`.  `docs/hle-coverage.md` is the HLE work queue; the
-D3D8 driver/Bink/launcher work is M3-M5 in `PLAN.md`.
+(no `--no-plugins`).  Expect the next missing import or dropped function to name the next task.
+`docs/hle-coverage.md` is the HLE queue; the D3D8 driver/Bink/launcher work is M3-M5 in
+`PLAN.md`.
 
 ## Important addresses
 
