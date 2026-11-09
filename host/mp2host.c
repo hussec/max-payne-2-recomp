@@ -17,6 +17,7 @@
  * --trace FILE writes every call served here as the emulator's API log writes it (emu/mpemu.py ApiLog.line), for the
  * call-by-call comparison with a Python run (tools/m6/api_trace.py). */
 #include <dirent.h>
+#include <execinfo.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -581,7 +582,7 @@ static uint32_t g_heap_idx[2] = {UINT32_MAX, UINT32_MAX};
 
 static const HleDef *find_def(const char *dll, const char *name)
 {
-    static const HleDef *const tables[] = {hle_kernel32, hle_files, hle_user32, hle_winsys, hle_advapi32, hle_d3d8, hle_dshow, hle_dsound, hle_dinput};
+    static const HleDef *const tables[] = {hle_kernel32, hle_files, hle_user32, hle_winsys, hle_advapi32, hle_shlwapi, hle_d3d8, hle_dshow, hle_dsound, hle_dinput};
     for (size_t t = 0; t < sizeof tables / sizeof *tables; t++)
         for (const HleDef *d = tables[t]; d->name; d++)
             if (strcmp(d->name, name) == 0 && strcmp(d->dll, dll) == 0)
@@ -819,8 +820,25 @@ static void host_call_guest(CPU *c, uint32_t addr)
     if (getenv("MP2HOST_VERBOSE")) {
         static int n;
         if (n++ < 40)
-            fprintf(stderr, "[cg] target=%s return=%s eip=%08x esi=%08x edi=%08x\n",
-                    host_module_at(addr), host_module_at(r32(c->r[ESP])), c->eip, c->r[ESI], c->r[EDI]);
+            fprintf(stderr, "[cg] target=%s return=%s eip=%08x esi=%08x edi=%08x lifted=%d n=%u e28709=%08x\n",
+                    host_module_at(addr), host_module_at(r32(c->r[ESP])), c->eip, c->r[ESI], c->r[EDI],
+                    lifted(addr), *L.table_len, L.table[28709].va);
+            if (n == 1) {
+                fprintf(stderr, "[tbl] ");
+                for (uint32_t a2 = 0x7c38b00cu; a2 < 0x7c38b028u; a2 += 4)
+                    fprintf(stderr, "%08x ", r32(a2));
+                fprintf(stderr, "\n");
+            }
+    }
+    if (getenv("MP2HOST_VERBOSE") && addr - STUB_BASE >= STUB_SIZE && addr >= HEAP_BASE && addr < HEAP_BASE + HEAP_SIZE) {
+        fprintf(stderr, "[heap-object] around %08x:\n", addr);
+        for (uint32_t a2 = (addr - 0x40) & ~3u; a2 < addr + 0x40; a2 += 4)
+            fprintf(stderr, "  %08x: %08x\n", a2, r32(a2));
+    }
+    if (getenv("MP2HOST_VERBOSE") && addr - STUB_BASE >= STUB_SIZE) {
+        void *bt[16];
+        int n = backtrace(bt, 16);
+        backtrace_symbols_fd(bt, n, 2);
     }
     if (lifted(addr)) {                       /* a target the translator could not see as lifted */
         L.host_call(c, addr, STUB_BASE);
@@ -1307,6 +1325,21 @@ static void on_entry_hook(uint32_t va)
         on_frame();
 }
 
+/* The runtime's native CRT helpers (lift/runtime/crt.c): msvcr71's mem* are jump-table code the
+ * lifter drops, and the C versions are faster anyway.  Bound by export name; no byte check. */
+static void bind_crt_helpers(void)
+{
+    Module *m = host_find_module("msvcr71.dll");
+    if (!m)
+        return;
+    static const char *names[] = {"memcpy", "memmove", "memset", "memcmp", "strlen"};
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        uint32_t va = host_export(m, names[i]);
+        if (va && L.crt_bind(names[i], va, m->base) >= 0 && getenv("MP2HOST_VERBOSE"))
+            fprintf(stderr, "[crt] %s -> %s\n", names[i], host_module_at(va));
+    }
+}
+
 static int stub_cmp(const void *a, const void *b)
 {
     uint64_t x = g_stubs[*(const uint32_t *)a].calls, y = g_stubs[*(const uint32_t *)b].calls;
@@ -1531,6 +1564,7 @@ int main(int argc, char **argv)
     }
     for (int i = 0; i < g_nmods; i++)
         resolve_imports(g_mods[i]);
+    bind_crt_helpers();
     printf("loaded:");
     for (int i = 0; i < g_nmods; i++)
         printf(" %s@0x%x", g_mods[i]->name, g_mods[i]->base);

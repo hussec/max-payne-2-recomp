@@ -390,6 +390,12 @@ H(lstrcmpA) { UNUSED; return cmp_cstr(a[0], a[1], 0); }
 H(lstrcmpiA) { UNUSED; return cmp_cstr(a[0], a[1], 1); }
 
 H(GetThreadLocale) { UNUSED; return 0x409; }
+H(GetUserDefaultUILanguage) { UNUSED; return 0x409; }
+H(ConvertDefaultLocale) { UNUSED; return a[0] == 0x400 || a[0] == 0x800 ? 0x409 : a[0]; }
+H(IsValidLocale) { UNUSED; return 1; }
+H(GetSystemDefaultUILanguage) { UNUSED; return 0x409; }
+H(GetUserDefaultLangID) { UNUSED; return 0x409; }
+H(GetSystemDefaultLangID) { UNUSED; return 0x409; }
 H(GetProcessVersion) { UNUSED; return 0x00050001; }
 
 H(MulDiv)
@@ -1257,6 +1263,12 @@ const HleDef hle_kernel32[] = {
     {K, "IsBadStringPtrW", 2, STDCALL, Return0},
     {K, "IsDBCSLeadByte", 1, STDCALL, Return0},
     {K, "GetThreadLocale", 0, STDCALL, GetThreadLocale},
+    {K, "GetUserDefaultUILanguage", 0, STDCALL, GetUserDefaultUILanguage},
+    {K, "ConvertDefaultLocale", 1, STDCALL, ConvertDefaultLocale},
+    {K, "IsValidLocale", 2, STDCALL, IsValidLocale},
+    {K, "GetSystemDefaultUILanguage", 0, STDCALL, GetSystemDefaultUILanguage},
+    {K, "GetUserDefaultLangID", 0, STDCALL, GetUserDefaultLangID},
+    {K, "GetSystemDefaultLangID", 0, STDCALL, GetSystemDefaultLangID},
     {K, "GetProcessVersion", 1, STDCALL, GetProcessVersion},
     {K, "GetTickCount", 0, STDCALL, timeGetTime},
     {K, "MulDiv", 3, STDCALL, MulDiv},

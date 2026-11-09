@@ -953,6 +953,50 @@ static int crt_cifmod(CPU *c, uint32_t ret, uint32_t base)
     return 1;
 }
 
+
+/* Native memcpy/memmove/memset/memcmp/strlen.  msvcr71's versions dispatch through jump tables
+ * (the lifter drops them); the host binds these exports by name, so lifted code calls C directly.
+ * The call site leaves the return address out of the stack: [esp] is the first argument. */
+static int crt_memcpy(CPU *c, uint32_t ret, uint32_t base)
+{
+    (void)ret; (void)base;
+    uint32_t d = rd32(c, c->r[ESP]), s = rd32(c, c->r[ESP] + 4), n = rd32(c, c->r[ESP] + 8);
+    if (n)
+        memmove(MEM(c, d), MEM(c, s), n);
+    c->r[EAX] = d;
+    return 1;
+}
+
+static int crt_memset(CPU *c, uint32_t ret, uint32_t base)
+{
+    (void)ret; (void)base;
+    uint32_t d = rd32(c, c->r[ESP]), v = rd32(c, c->r[ESP] + 4), n = rd32(c, c->r[ESP] + 8);
+    if (n)
+        memset(MEM(c, d), (int)(v & 0xff), n);
+    c->r[EAX] = d;
+    return 1;
+}
+
+static int crt_memcmp(CPU *c, uint32_t ret, uint32_t base)
+{
+    (void)ret; (void)base;
+    uint32_t a = rd32(c, c->r[ESP]), b = rd32(c, c->r[ESP] + 4), n = rd32(c, c->r[ESP] + 8);
+    int r = n ? memcmp(MEM(c, a), MEM(c, b), n) : 0;
+    c->r[EAX] = (uint32_t)r;
+    return 1;
+}
+
+static int crt_strlen(CPU *c, uint32_t ret, uint32_t base)
+{
+    (void)ret; (void)base;
+    uint32_t a = rd32(c, c->r[ESP]);
+    uint32_t n = 0;
+    while (n < 0x1000000u && MEM(c, a)[n])
+        n++;
+    c->r[EAX] = n;
+    return 1;
+}
+
 static const struct {
     const char *name;
     crt_fn fn;
@@ -965,6 +1009,11 @@ static const struct {
     {"_stricmp", crt_stricmp},
     {"_strnicmp", crt_strnicmp},
     {"__RTDynamicCast", crt_rtdynamiccast},
+    {"memcpy", crt_memcpy},
+    {"memmove", crt_memcpy},
+    {"memset", crt_memset},
+    {"memcmp", crt_memcmp},
+    {"strlen", crt_strlen},
 };
 #define CRT_N (sizeof CRT_TAB / sizeof CRT_TAB[0])
 

@@ -162,6 +162,7 @@ void host_movie_sleep(uint32_t ms);
 
 /* handler tables (NULL-terminated) */
 extern const HleDef hle_kernel32[], hle_files[], hle_user32[], hle_winsys[], hle_advapi32[];
+extern HleDef hle_shlwapi[];
 extern HleDef hle_d3d8[], hle_dshow[], hle_dsound[], hle_dinput[];   /* built at start-up from the vtable layouts */
 /* hle_fast.c's DSOUND side: a buffer's slot, its layout (pointer, size, the format's avg and align), a run-state field
  * (0 volume, 1 playing, 2 looping, 3 pos, 4 started, 5 unlocks, 6 written, 7 voice; set: write v first) */

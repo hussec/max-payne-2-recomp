@@ -497,7 +497,10 @@ def _direct_call(ctx, target, ret_va):
     ctx.callees.add(target)
     if target in ctx.lifted:
         return ["push32(c, 0x%xu);" % ret_va, "f_%08x(c);" % target]
-    return ["lift_guest(c, 0x%xu, 0x%xu);" % (target, ret_va)]
+    # Not a function in this module's lift set: it may still be a lifted function of another
+    # module or a native CRT helper bound by the host (memcpy, ...).  lift_call_ret checks both
+    # and falls back to call_guest exactly as lift_guest did.
+    return ["lift_call_ret(c, 0x%xu, 0x%xu);" % (target, ret_va)]
 
 
 @handler("mov")

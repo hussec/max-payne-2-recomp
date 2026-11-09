@@ -57,9 +57,10 @@ def h_mov128(ctx, ins):
     _check(src, "mov128 src")
     if _xmm(dst) is None and _xmm(src) is None:
         raise Reject("mov128: both operands in memory")
-    out = []
+    out = ["{"]
     _src(src, out)
     out += _dst(dst)
+    out.append("}")
     return out
 
 
