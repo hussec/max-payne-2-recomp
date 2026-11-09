@@ -1,0 +1,32 @@
+# Never commit game files or anything generated from them.
+# This repository is tooling only: point it at your own copy of Max Payne 2.
+Max Payne 2/
+Max Payne/
+*.ras
+*.bik
+*.exe
+*.dll
+*.mpg
+*.avi
+
+# Lifter and analysis output
+build/
+build-lift/
+lift-out/
+census/
+captures/
+*.dylib
+*.o
+*.obj/
+*.gpr
+*.rep
+*.app
+*.dmg
+dist/
+
+# Python
+.venv/
+.venv-build/
+__pycache__/
+*.pyc
+.pytest_cache/

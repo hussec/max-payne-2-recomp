@@ -1,0 +1,105 @@
+# Max Payne 2 Recomp
+
+A native **Apple Silicon macOS** port of *Max Payne 2: The Fall of Max Payne* (Remedy, 2003),
+made by **statically recompiling** the original 32-bit x86 Windows game to arm64. It is not
+Wine and it is not an emulator: every game module — the exe, the engine DLLs, the eleven
+`X_*` plugin DLLs, the Direct3D 8 driver, Bink and the MSVC 7.1 runtime — is translated to C
+and compiled with clang, then linked into one native library. A small native host stands in
+for Windows.
+
+This repository is a work in progress. It contains the recompilation pipeline, the module
+map, the loader/HLE skeleton and the analysis for Max Payne 2. It does **not** contain game
+files or generated C.
+
+> **You need your own copy of the game.** The tools run locally on your files. Nothing is
+> uploaded and no game data is distributed here.
+
+## Status
+
+| Stage | State |
+|---|---|
+| Module map, hashes, game-folder check | done |
+| Census of all 27 modules (imports/exports/RTTI/opcodes) | done |
+| x86-32 → C lifter on MP2 binaries | `rlmfc.dll`: 1,370/1,400 real functions lifted after adding `int3`/`ud2` support; the remaining one is data decoded as code |
+| Loader (map/relocate/link all 27 images) | **done**: all images map at their assigned bases, 7,284 imports resolve, 904 become HLE stubs; `tests/test_loader.py` compares the mapped images with the PE files |
+| Full module lift (exe + engine + plugins + runtime) | pipeline ready; a startup build (runtime + core + exe) is the next run |
+| Win32 / D3D8 / DirectSound / DirectInput HLE | ported from the Max Payne 1 host; `docs/hle-coverage.md` lists the 305 handled and 599 open stubs |
+| Metal renderer, SDL3 audio/input | reused from the Max Payne 1 project; D3D8 capture path unchanged |
+| Bink movies | planned (lift `binkw32` or decode with FFmpeg) |
+| Startup dialog bypass + launcher | planned |
+
+## Quick start
+
+```bash
+git clone <this repo>
+cd max-payne-2-recomp
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+
+# Point at your installed game (the folder with maxpayne2.exe).
+export MP2_GAME_DIR="/path/to/Max Payne 2 The Fall of Max Payne"
+
+# 1. Check the files against the supported version.
+.venv/bin/python -m mp2recomp check
+
+# 2. See what the binaries need.
+.venv/bin/python -m mp2recomp census --out docs/census.md
+
+# 3. Build the function inventories.
+.venv/bin/python -m mp2recomp inventory --group core
+
+# 4. Lift and compile one module (fast), or the core set.
+.venv/bin/python -m mp2recomp lift --group core --module rlmfc.dll
+.venv/bin/python -m mp2recomp lift --group core -j 8
+
+# 5. Build the native host (it can map the images without the whole lift).
+make -C host
+MAXPAYNE2_DATA=/tmp/mp2-data ./build/mp2host "$MP2_GAME_DIR" \
+    --lib build-lift/liblifted_game.dylib --dump-images /tmp/mp2-images
+```
+
+`make-app.sh` (not yet wired to the full lift) will produce `dist/Max Payne 2.app`.
+
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| `mp2recomp/` | The MP2 configuration and command-line pipeline (`check`, `census`, `inventory`, `lift`, `doctor`). |
+| `lift/` | The x86-32 → C translator (`x86c.py`), function inventory, build driver and guest runtime. |
+| `host/` | `mp2host`: the native loader and the Win32/D3D8/DirectSound/DirectInput HLE layer. |
+| `render/`, `audio/` | Metal renderer for the D3D8 command stream, SDL3 mixer. |
+| `tools/` | Analysis, packaging and regression helpers. |
+| `docs/` | Census, module map and bring-up notes. |
+| `tests/` | Pipeline, hash-check and lifter tests. |
+
+## The module map
+
+All game DLLs prefer image base `0x10000000`, so the loader relocates them to distinct bases
+(see `mp2recomp/modules.py`). The exe stays at `0x400000`, the MSVC runtime at its shipped
+base, and `mfc71.dll` at `0x5f400000`. The full table, import counts and roles are in
+[`docs/modules.md`](docs/modules.md).
+
+Important addresses recovered from the MP2 binary (RTTI, vtables and disassembly):
+
+- entry point `0x4d34f0`, `WinMain` `0x4d39d8` → MFC71 `AfxWinMain` ordinal #1207
+- `CMaxPayneApp::InitInstance` `0x403f00`, `Run` `0x403f70`
+- frame function `0x4028a0` (the host's entry hook)
+
+## How it works
+
+1. `check` verifies the exact module bytes.
+2. `census` records every import the host has to serve and every export/class the lifter can
+   seed from.
+3. `inventory` recursively disassembles each module into function records.
+4. `lift` translates each function to C and compiles the set into
+   `build-lift/liblifted_game.dylib`.
+5. `mp2host` reserves the guest's 4 GB address space, maps and relocates each PE at its
+   assigned base, resolves imports across the loaded modules (everything else becomes an HLE
+   stub), runs the DLL entry points and the exe entry point.
+
+## Legal
+
+The tooling is MIT licensed. *Max Payne 2* and its content are the property of their owners
+(Remedy Entertainment / Rockstar Games). This project is not affiliated with or endorsed by
+them. No game data, original binaries or generated translation output is distributed here.
+The engine is derived from the MIT-licensed Max Payne Recomp project; see `NOTICE.md`.
