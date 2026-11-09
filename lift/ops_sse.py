@@ -482,3 +482,216 @@ def h_rcp(ctx, ins):
     return ["{ float f[4]; for (int i = 0; i < 4; i++) { union { uint64_t u; float v[2]; } a, b; "
             "a.u = %s; b.u = %s; float x = i < 2 ? a.v[i] : b.v[i & 1]; f[i] = %s; } "
             "memcpy(&lift_xmm[%d][0], f, 16); }" % (s0, s1, op, dr)]
+
+
+# ---------------------------------------------------------------- MMX integer lanes (binkw32)
+
+# binkw32's colour converters are MMX code: movd/movq, paddw/paddsw/psubusw, pmullw/pmulhw,
+# por/pxor, the shifts and punpck*.  CPU.mm (cpu.h) holds the eight 64-bit registers; every MMX
+# instruction leaves TOP = 0 with all x87 tags valid, as the hardware does, so the helpers below end
+# with MMX_TOUCH.  A handler is looked up by mnemonic, so the MMX forms are dispatched inside the
+# handlers that already own the mnemonic (movd, pxor, por, punpck*, pmullw).
+_MM = re.compile(r"mm(\d+)$")
+
+MMX_TOUCH = "c->top = 0; c->tag = 0;"
+
+_MM_UNION = "union { uint64_t u; uint8_t b[8]; uint16_t w[4]; uint32_t d[2]; } a, b;"
+
+
+def _mm(op):
+    if op.type != X86_OP_REG:
+        return None
+    m = _MM.match(_MD.reg_name(op.reg))
+    return int(m.group(1)) if m else None
+
+
+def _mm_dst(op, what):
+    d = _mm(op)
+    if d is None:
+        raise Reject("%s: MMX destination required" % what)
+    return d
+
+
+def _mm_src(op, out, name="s"):
+    """Declare `uint64_t <name>` = the mm register or m64 operand."""
+    r = _mm(op)
+    if r is not None:
+        out.append("uint64_t %s = c->mm[%d];" % (name, r))
+    elif op.type == X86_OP_MEM:
+        out.append("uint64_t %s = rd64(c, %s);" % (name, ea(op)))
+    else:
+        raise Reject("MMX source must be an mm register or m64")
+
+
+def _mm_begin(ins, what):
+    """A block of statements with a = dst (the result), b = src, both as the MMX union."""
+    if len(ins.operands) != 2:
+        raise Reject("%s: two operands" % what)
+    d = _mm_dst(ins.operands[0], what)
+    out = ["{"]
+    _mm_src(ins.operands[1], out)
+    out.append(_MM_UNION)
+    out.append("a.u = c->mm[%d]; b.u = s;" % d)
+    return d, out
+
+
+def _mm_end(d, out, body):
+    out += body
+    out.append("c->mm[%d] = a.u;" % d)
+    out.append(MMX_TOUCH)
+    out.append("}")
+    return out
+
+
+def _mm16(ins, what, body):
+    d, out = _mm_begin(ins, what)
+    return _mm_end(d, out, ["for (int i = 0; i < 4; i++) {" + body + "}"])
+
+
+@handler("paddw")
+def h_mmx_paddw(ctx, ins):
+    return _mm16(ins, "paddw", "a.w[i] = (uint16_t)(a.w[i] + b.w[i]);")
+
+
+@handler("paddsw")
+def h_mmx_paddsw(ctx, ins):
+    return _mm16(ins, "paddsw",
+                 "int32_t t = (int32_t)(int16_t)a.w[i] + (int32_t)(int16_t)b.w[i]; "
+                 "a.w[i] = (uint16_t)(t > 32767 ? 32767 : t < -32768 ? -32768 : t);")
+
+
+@handler("psubusw")
+def h_mmx_psubusw(ctx, ins):
+    return _mm16(ins, "psubusw", "a.w[i] = a.w[i] > b.w[i] ? (uint16_t)(a.w[i] - b.w[i]) : 0;")
+
+
+@handler("pmullw")
+def h_mmx_pmullw(ctx, ins):
+    if _mm(ins.operands[0]) is None:
+        return h_pmullw(ctx, ins)
+    return _mm16(ins, "pmullw", "a.w[i] = (uint16_t)((uint32_t)a.w[i] * b.w[i]);")
+
+
+@handler("pmulhw")
+def h_mmx_pmulhw(ctx, ins):
+    return _mm16(ins, "pmulhw",
+                 "a.w[i] = (uint16_t)(((int32_t)(int16_t)a.w[i] * (int32_t)(int16_t)b.w[i]) >> 16);")
+
+
+def _mm_bits(ins, what, body):
+    d, out = _mm_begin(ins, what)
+    return _mm_end(d, out, [body])
+
+
+@handler("pxor")
+def h_mmx_pxor(ctx, ins):
+    if _mm(ins.operands[0]) is None:
+        return h_xor128(ctx, ins)
+    return _mm_bits(ins, "pxor", "a.u = a.u ^ b.u;")
+
+
+@handler("por")
+def h_mmx_por(ctx, ins):
+    if _mm(ins.operands[0]) is None:
+        return h_pand(ctx, ins)
+    return _mm_bits(ins, "por", "a.u = a.u | b.u;")
+
+
+@handler("pand")
+def h_mmx_pand(ctx, ins):
+    if _mm(ins.operands[0]) is None:
+        return h_pand(ctx, ins)
+    return _mm_bits(ins, "pand", "a.u = a.u & b.u;")
+
+
+@handler("pandn")
+def h_mmx_pandn(ctx, ins):
+    if _mm(ins.operands[0]) is None:
+        return h_pand(ctx, ins)
+    return _mm_bits(ins, "pandn", "a.u = ~a.u & b.u;")
+
+
+def _mm_shift(ins, what, width, op):
+    d = _mm_dst(ins.operands[0], what)
+    out = ["{"]
+    if ins.operands[1].type == X86_OP_IMM:
+        out.append("unsigned n = %uu;" % (ins.operands[1].imm & 0xffff))
+    else:
+        _mm_src(ins.operands[1], out, "c0")
+        out.append("unsigned n = (unsigned)(c0 & 0xffffu);")
+    out.append("union { uint64_t u; uint16_t w[4]; uint32_t d[2]; } a;")
+    out.append("a.u = c->mm[%d];" % d)
+    if width == 16:
+        out.append("for (int i = 0; i < 4; i++) a.w[i] = n >= 16 ? 0 : (uint16_t)(a.w[i] %s n);" % op)
+    elif width == 32:
+        out.append("for (int i = 0; i < 2; i++) a.d[i] = n >= 32 ? 0 : a.d[i] %s n;" % op)
+    else:
+        out.append("a.u = n >= 64 ? 0 : a.u %s n;" % op)
+    out.append("c->mm[%d] = a.u;" % d)
+    out.append(MMX_TOUCH)
+    out.append("}")
+    return out
+
+
+@handler("psllw")
+def h_mmx_psllw(ctx, ins):
+    return _mm_shift(ins, "psllw", 16, "<<")
+
+
+@handler("pslld")
+def h_mmx_pslld(ctx, ins):
+    return _mm_shift(ins, "pslld", 32, "<<")
+
+
+@handler("psllq")
+def h_mmx_psllq(ctx, ins):
+    return _mm_shift(ins, "psllq", 64, "<<")
+
+
+@handler("psrlw")
+def h_mmx_psrlw(ctx, ins):
+    return _mm_shift(ins, "psrlw", 16, ">>")
+
+
+@handler("psrld")
+def h_mmx_psrld(ctx, ins):
+    return _mm_shift(ins, "psrld", 32, ">>")
+
+
+@handler("psrlq")
+def h_mmx_psrlq(ctx, ins):
+    return _mm_shift(ins, "psrlq", 64, ">>")
+
+
+@handler("punpcklbw", "punpcklwd", "punpckldq", "punpckhbw", "punpckhwd", "punpckhdq")
+def h_mmx_punpck(ctx, ins):
+    if _mm(ins.operands[0]) is None:
+        return h_punpck(ctx, ins)
+    d, out = _mm_begin(ins, "punpck")
+    m = ins.mnemonic
+    field, per = {"bw": ("b", 4), "wd": ("w", 2), "dq": ("d", 1)}[m[-2:]]
+    high = per if m[6] == "h" else 0
+    out.append("union { uint64_t u; uint8_t b[8]; uint16_t w[4]; uint32_t d[2]; } r;")
+    for i in range(per):                     # r = a[high..high+per), b[0..per) interleaved
+        out.append("r.%s[%d] = a.%s[%d];" % (field, 2 * i, field, high + i))
+        out.append("r.%s[%d] = b.%s[%d];" % (field, 2 * i + 1, field, i))
+    out.append("a.u = r.u;")
+    return _mm_end(d, out, [])
+
+
+@handler("movd")
+def h_mmx_movd(ctx, ins):
+    if len(ins.operands) != 2:
+        raise Reject("movd: two operands")
+    dst, src = ins.operands
+    d, s = _mm(dst), _mm(src)
+    if d is not None and s is None:
+        v = "rd32(c, %s)" % ea(src) if src.type == X86_OP_MEM else get(src, 4)
+        return ["c->mm[%d] = (uint64_t)(%s);" % (d, v), MMX_TOUCH]
+    if d is None and s is not None:
+        if dst.type == X86_OP_MEM:
+            return ["wr32(c, %s, (uint32_t)c->mm[%d]);" % (ea(dst), s), MMX_TOUCH]
+        return [put(dst, 4, "(uint32_t)c->mm[%d]" % s), MMX_TOUCH]
+    if d is None and s is None:
+        return h_movd(ctx, ins)          # the xmm form (ops_sse's original handler)
+    raise Reject("movd: mm and mm in one instruction")
