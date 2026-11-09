@@ -202,7 +202,7 @@ int host_d3d_mode(unsigned i, uint32_t *w, uint32_t *h);   /* the adapter's mode
 void host_registry_init(void);
 void host_registry_set_resolution(uint32_t w, uint32_t h);
 uint32_t host_reg_dword(const char *path, const char *name, uint32_t dflt);
-#define APP_VIDEO_SETTINGS "HKCU\\Software\\Remedy Entertainment\\MaxPayne2\\Video Settings"
+#define APP_VIDEO_SETTINGS "HKCU\\Software\\Remedy Entertainment\\Max Payne 2\\Video Settings"
 /* the live view (live.c): an SDL3 window with the Metal renderer; launcher.json's host settings */
 void host_live_open(void);
 int host_live_on(void);

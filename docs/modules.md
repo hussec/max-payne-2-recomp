@@ -74,6 +74,7 @@ Recovered from the PE entry point, MSVC RTTI and the two MFC vtables:
 | `CMaxPayneGameWindow` vtable | `0x4e6bac` | RTTI, 79 slots |
 | startup step | `0x403c80` → `0x403650` | first call in `InitInstance` |
 | driver step | `0x401490` → `0x401400` | second call in `InitInstance` |
+| startup-dialog gate | `0x401400` | `-nodialog` clears `0x53e8ab`; `0x40aad0` says the saved Video Settings are complete |
 | engine step | `0x403d90` → `0x402ee0` | third call in `InitInstance` |
 
 `lift/build_game.py` passes `--entry-hook 0x4028a0`, so the lifted frame function calls the
@@ -85,8 +86,12 @@ own `ExitInstance` and `ExitProcess`.
 
 Strings in the exe give the settings location and title:
 
-- registry: `HKCU\Software\Remedy Entertainment\MaxPayne2`
-- video settings: `...\MaxPayne2\Video Settings`
+- registry: `HKCU\Software\Remedy Entertainment\Max Payne 2` (the subkey has spaces: the exe
+  builds it from `HKCU\Software` + `Remedy Entertainment` + `Max Payne 2`, and the host's
+  `registry.json` shows the game creating `...\max payne 2\video settings`; the unspaced
+  `MaxPayne2` key is *not* read by the game)
+- video settings: `...\Max Payne 2\Video Settings` (`Driver`, `Display Width`,
+  `Display Height`, `Display Bits Per Pixel`, `CPU Driver`, `HW Acceleration Level`)
 - title: `Max Payne 2`
 - save-game extension: `.mp2s`
 - guest current directory: `C:\MaxPayne2`

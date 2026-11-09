@@ -19,7 +19,7 @@ enum { REG_SZ = 1, REG_EXPAND_SZ = 2, REG_BINARY = 3, REG_DWORD = 4 };
 /* emu/launcher.py: ROOT_KEY, APP_KEY (the settings key from the real entry point) and the video settings the
  * startup dialog must have stored (seeded when missing) */
 #define ROOT_KEY "HKCU\\Software\\Remedy Entertainment"
-#define APP_KEY ROOT_KEY "\\MaxPayne2"
+#define APP_KEY ROOT_KEY "\\Max Payne 2"
 #define ADAPTER_DESCRIPTION "Apple GPU (Metal), Direct3D 9/8 emulation"   /* emu/d3d8.py */
 
 typedef struct { char *name; uint32_t type, len; uint8_t *data; } Val;
