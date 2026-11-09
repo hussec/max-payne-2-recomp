@@ -15,8 +15,8 @@ called. Many MFC71 delay imports are features the game never uses.
 | `COMDLG32.DLL` | 0 | 0 | 11 |
 | `DINPUT.DLL` | 1 | 0 | 0 |
 | `DSOUND.DLL` | 1 | 0 | 0 |
-| `GDI32.DLL` | 16 | 0 | 100 |
-| `KERNEL32.DLL` | 175 | 12 | 55 |
+| `GDI32.DLL` | 57 | 0 | 59 |
+| `KERNEL32.DLL` | 197 | 12 | 34 |
 | `ODBC32.DLL` | 0 | 0 | 32 |
 | `OLE32.DLL` | 0 | 0 | 80 |
 | `OLEAUT32.DLL` | 0 | 0 | 52 |
@@ -24,13 +24,13 @@ called. Many MFC71 delay imports are features the game never uses.
 | `SHELL32.DLL` | 0 | 0 | 6 |
 | `SHLWAPI.DLL` | 0 | 0 | 6 |
 | `URLMON.DLL` | 0 | 0 | 4 |
-| `USER32.DLL` | 90 | 0 | 130 |
+| `USER32.DLL` | 125 | 0 | 95 |
 | `WININET.DLL` | 0 | 0 | 39 |
 | `WINMM.DLL` | 1 | 0 | 9 |
 | `WINSPOOL.DRV` | 0 | 0 | 4 |
 | `WS2_32.DLL` | 0 | 0 | 23 |
 | `WSOCK32.DLL` | 0 | 0 | 14 |
-| **total** | **297** | **12** | **595** |
+| **total** | **395** | **12** | **498** |
 
 ## Startup-critical gaps
 
@@ -41,13 +41,13 @@ ones to implement first; the list is the work queue for the next bring-up run.
 
 `GetFileSecurityA`, `IsTextUnicode`, `SetFileSecurityA`
 
-### `GDI32.DLL` (100)
+### `GDI32.DLL` (59)
 
-`AbortDoc`, `ArcTo`, `CloseMetaFile`, `CombineRgn`, `CopyMetaFileA`, `CreateBitmap`, `CreateDCA`, `CreateDIBPatternBrushPt`, `CreateEllipticRgn`, `CreateFontA`, `CreateHatchBrush`, `CreateMetaFileA`, `CreatePatternBrush`, `CreatePen`, `CreateRectRgn`, `CreateRectRgnIndirect`, `CreateSolidBrush`, `DeleteMetaFile`, `DPtoLP`, `Ellipse`, `EndDoc`, `EndPage`, `EnumFontFamiliesExA`, `EnumMetaFile`, `Escape`, `ExcludeClipRect`, `ExtCreatePen`, `ExtSelectClipRgn`, `ExtTextOutA`, `GetBkColor`, `GetBkMode`, `GetCharWidthA`, `GetClipBox`, `GetClipRgn`, `GetCurrentPositionEx`, `GetDCOrgEx`, `GetNearestColor`, `GetObjectType`, `GetPixel`, `GetPolyFillMode`, `GetRgnBox`, `GetROP2`, `GetStockObject`, `GetStretchBltMode`, `GetTextAlign`, `GetTextColor`, `GetTextExtentPoint32A`, `GetTextFaceA`, `GetTextMetricsA`, `GetViewportExtEx`, `GetViewportOrgEx`, `GetWindowExtEx`, `GetWindowOrgEx`, `IntersectClipRect`, `LineTo`, `LPtoDP`, `MoveToEx`, `OffsetClipRgn`, `OffsetRgn`, `OffsetViewportOrgEx`, `OffsetWindowOrgEx`, `PatBlt`, `PlayMetaFile`, `PlayMetaFileRecord`, `PolyBezierTo`, `PolyDraw`, `PolylineTo`, `PtVisible`, `Rectangle`, `RectVisible`, `RestoreDC`, `SaveDC`, `ScaleViewportExtEx`, `ScaleWindowExtEx`, `SelectClipPath`, `SelectClipRgn`, `SelectPalette`, `SetAbortProc`, `SetArcDirection`, `SetBrushOrgEx`, `SetColorAdjustment`, `SetMapperFlags`, `SetPixel`, `SetPolyFillMode`, `SetRectRgn`, `SetROP2`, `SetStretchBltMode`, `SetTextAlign`, `SetTextCharacterExtra`, `SetTextJustification`, `SetViewportExtEx`, `SetViewportOrgEx`, `SetWindowExtEx`, `SetWindowOrgEx`, `StartDocA`, `StartPage`, `StretchBlt`, `StretchDIBits`, `TextOutA`, `UnrealizeObject`
+`AbortDoc`, `ArcTo`, `CloseMetaFile`, `CombineRgn`, `CopyMetaFileA`, `CreateBitmap`, `CreateDCA`, `CreateDIBPatternBrushPt`, `CreateEllipticRgn`, `CreateHatchBrush`, `CreateMetaFileA`, `CreatePatternBrush`, `DPtoLP`, `EndDoc`, `EndPage`, `EnumFontFamiliesExA`, `Escape`, `ExcludeClipRect`, `ExtCreatePen`, `ExtSelectClipRgn`, `GetClipRgn`, `GetCurrentPositionEx`, `GetNearestColor`, `GetObjectType`, `GetRgnBox`, `GetStockObject`, `GetViewportExtEx`, `GetViewportOrgEx`, `GetWindowExtEx`, `GetWindowOrgEx`, `IntersectClipRect`, `LPtoDP`, `OffsetClipRgn`, `OffsetRgn`, `OffsetViewportOrgEx`, `OffsetWindowOrgEx`, `PlayMetaFileRecord`, `PolyBezierTo`, `PolyDraw`, `PolylineTo`, `ScaleViewportExtEx`, `ScaleWindowExtEx`, `SelectClipPath`, `SelectClipRgn`, `SelectPalette`, `SetAbortProc`, `SetArcDirection`, `SetColorAdjustment`, `SetMapperFlags`, `SetRectRgn`, `SetTextCharacterExtra`, `SetTextJustification`, `SetViewportExtEx`, `SetViewportOrgEx`, `SetWindowExtEx`, `SetWindowOrgEx`, `StartDocA`, `StartPage`, `UnrealizeObject`
 
-### `KERNEL32.DLL` (55)
+### `KERNEL32.DLL` (34)
 
-`Beep`, `ConvertDefaultLocale`, `CreateDirectoryW`, `CreatePipe`, `CreateProcessA`, `CreateProcessW`, `DebugBreak`, `DeleteFileW`, `DuplicateHandle`, `EnumResourceLanguagesA`, `ExitThread`, `FindResourceExA`, `FreeResource`, `GetConsoleCP`, `GetConsoleOutputCP`, `GetDateFormatA`, `GetEnvironmentVariableW`, `GetExitCodeProcess`, `GetNumberOfConsoleInputEvents`, `GetPrivateProfileIntA`, `GetPrivateProfileStringA`, `GetProfileIntA`, `GetStringTypeExW`, `GetSystemInfo`, `GetTempFileNameA`, `GetTimeFormatA`, `GetWindowsDirectoryA`, `GlobalDeleteAtom`, `GlobalFindAtomA`, `GlobalGetAtomNameA`, `HeapWalk`, `IsDBCSLeadByteEx`, `IsDebuggerPresent`, `lstrcmpiW`, `lstrcmpW`, `lstrcpynW`, `lstrcpyW`, `MoveFileA`, `MoveFileW`, `OpenFileMappingA`, `OpenProcess`, `PeekConsoleInputA`, `PeekNamedPipe`, `ReadConsoleA`, `ReadConsoleInputA`, `ReadConsoleInputW`, `ReadConsoleW`, `ReadProcessMemory`, `SetCurrentDirectoryW`, `SetLocalTime`, `VirtualQuery`, `WriteConsoleA`, `WriteConsoleW`, `WritePrivateProfileStringA`, `WriteProcessMemory`
+`Beep`, `ConvertDefaultLocale`, `CreatePipe`, `CreateProcessA`, `CreateProcessW`, `DuplicateHandle`, `EnumResourceLanguagesA`, `ExitThread`, `FindResourceExA`, `FreeResource`, `GetConsoleCP`, `GetConsoleOutputCP`, `GetEnvironmentVariableW`, `GetExitCodeProcess`, `GetNumberOfConsoleInputEvents`, `GetStringTypeExW`, `GetTempFileNameA`, `GlobalDeleteAtom`, `HeapWalk`, `IsDBCSLeadByteEx`, `IsProcessorFeaturePresent`, `OpenFileMappingA`, `OpenProcess`, `PeekConsoleInputA`, `PeekNamedPipe`, `ReadConsoleA`, `ReadConsoleInputA`, `ReadConsoleInputW`, `ReadConsoleW`, `ReadProcessMemory`, `SetLocalTime`, `WriteConsoleA`, `WriteConsoleW`, `WriteProcessMemory`
 
 ### `SHELL32.DLL` (6)
 
@@ -57,9 +57,9 @@ ones to implement first; the list is the work queue for the next bring-up run.
 
 `PathFindExtensionA`, `PathFindFileNameA`, `PathIsUNCA`, `PathRemoveExtensionA`, `PathStripToRootA`, `UrlUnescapeA`
 
-### `USER32.DLL` (130)
+### `USER32.DLL` (95)
 
-`AppendMenuA`, `BeginDeferWindowPos`, `BeginPaint`, `ChangeDisplaySettingsA`, `CharLowerA`, `CharLowerBuffA`, `CharLowerW`, `CharToOemA`, `CharUpperA`, `CharUpperW`, `CheckDlgButton`, `CheckMenuItem`, `CheckRadioButton`, `ChildWindowFromPoint`, `ClipCursor`, `CopyAcceleratorTableA`, `CopyRect`, `CountClipboardFormats`, `CreateDialogIndirectParamA`, `CreateMenu`, `CreatePopupMenu`, `DeferWindowPos`, `DefFrameProcA`, `DefMDIChildProcA`, `DeleteMenu`, `DestroyCursor`, `DestroyIcon`, `DestroyMenu`, `DrawEdge`, `DrawFocusRect`, `DrawIcon`, `DrawMenuBar`, `DrawTextExA`, `EnableMenuItem`, `EndDeferWindowPos`, `EndDialog`, `EndPaint`, `EnumChildWindows`, `EqualRect`, `FindWindowExA`, `GetClassInfoExA`, `GetDCEx`, `GetDialogBaseUnits`, `GetDlgItem`, `GetDlgItemInt`, `GetDlgItemTextA`, `GetMenu`, `GetMenuCheckMarkDimensions`, `GetMenuItemCount`, `GetMenuItemID`, `GetMenuItemInfoA`, `GetMenuState`, `GetMenuStringA`, `GetMessagePos`, `GetMessageTime`, `GetNextDlgGroupItem`, `GetNextDlgTabItem`, `GetScrollInfo`, `GetScrollPos`, `GetScrollRange`, `GetShellWindow`, `GetSubMenu`, `GetSystemMenu`, `GetTabbedTextExtentA`, `GetTopWindow`, `GetWindowDC`, `GetWindowModuleFileNameA`, `GetWindowPlacement`, `GetWindowThreadProcessId`, `GrayStringA`, `InflateRect`, `InSendMessage`, `InsertMenuA`, `InsertMenuItemA`, `IntersectRect`, `InvalidateRgn`, `IsClipboardFormatAvailable`, `IsDialogMessageA`, `IsDlgButtonChecked`, `IsRectEmpty`, `IsZoomed`, `LoadBitmapA`, `LoadMenuA`, `LockWindowUpdate`, `MapDialogRect`, `MapVirtualKeyA`, `MenuItemFromPoint`, `MessageBeep`, `ModifyMenuA`, `MsgWaitForMultipleObjects`, `OemKeyScan`, `OemToCharA`, `OffsetRect`, `PtInRect`, `RemoveMenu`, `ReuseDDElParam`, `ScrollWindow`, `ScrollWindowEx`, `SendDlgItemMessageA`, `SendMessageTimeoutA`, `SendMessageTimeoutW`, `SendNotifyMessageA`, `SetCursorPos`, `SetDlgItemInt`, `SetDlgItemTextA`, `SetMenu`, `SetMenuItemBitmaps`, `SetRect`, `SetRectEmpty`, `SetScrollInfo`, `SetScrollPos`, `SetScrollRange`, `SetWindowContextHelpId`, `SetWindowPlacement`, `SetWindowRgn`, `ShowCursor`, `ShowOwnedPopups`, `ShowScrollBar`, `TabbedTextOutA`, `TrackPopupMenu`, `TrackPopupMenuEx`, `TranslateMDISysAccel`, `UnionRect`, `UnpackDDElParam`, `ValidateRect`, `VkKeyScanA`, `WaitMessage`, `WindowFromDC`, `WindowFromPoint`, `WinHelpA`
+`AppendMenuA`, `BeginDeferWindowPos`, `ChangeDisplaySettingsA`, `CharLowerA`, `CharLowerBuffA`, `CharLowerW`, `CharToOemA`, `CharUpperA`, `CharUpperW`, `CheckDlgButton`, `CheckMenuItem`, `CheckRadioButton`, `ChildWindowFromPoint`, `CopyAcceleratorTableA`, `CountClipboardFormats`, `CreateDialogIndirectParamA`, `CreateMenu`, `CreatePopupMenu`, `DeferWindowPos`, `DefFrameProcA`, `DefMDIChildProcA`, `DeleteMenu`, `DestroyCursor`, `DestroyIcon`, `DestroyMenu`, `DrawEdge`, `DrawFocusRect`, `DrawIcon`, `DrawMenuBar`, `DrawTextExA`, `EnableMenuItem`, `EndDeferWindowPos`, `EndDialog`, `EnumChildWindows`, `FindWindowExA`, `GetDlgItemInt`, `GetDlgItemTextA`, `GetMenuCheckMarkDimensions`, `GetMenuItemInfoA`, `GetMenuState`, `GetMenuStringA`, `GetMessagePos`, `GetMessageTime`, `GetNextDlgGroupItem`, `GetNextDlgTabItem`, `GetScrollPos`, `GetScrollRange`, `GetShellWindow`, `GetTabbedTextExtentA`, `GetWindowModuleFileNameA`, `GrayStringA`, `InSendMessage`, `InsertMenuA`, `InsertMenuItemA`, `InvalidateRgn`, `IsClipboardFormatAvailable`, `IsDialogMessageA`, `IsDlgButtonChecked`, `IsZoomed`, `LoadBitmapA`, `LoadMenuA`, `LockWindowUpdate`, `MapDialogRect`, `MenuItemFromPoint`, `ModifyMenuA`, `MsgWaitForMultipleObjects`, `OemKeyScan`, `OemToCharA`, `RemoveMenu`, `ReuseDDElParam`, `ScrollWindow`, `ScrollWindowEx`, `SendDlgItemMessageA`, `SendMessageTimeoutA`, `SendMessageTimeoutW`, `SendNotifyMessageA`, `SetDlgItemInt`, `SetDlgItemTextA`, `SetMenu`, `SetMenuItemBitmaps`, `SetScrollPos`, `SetScrollRange`, `SetWindowContextHelpId`, `SetWindowRgn`, `ShowOwnedPopups`, `TabbedTextOutA`, `TrackPopupMenu`, `TrackPopupMenuEx`, `TranslateMDISysAccel`, `UnpackDDElParam`, `ValidateRect`, `VkKeyScanA`, `WaitMessage`, `WindowFromDC`, `WinHelpA`
 
 ### `WINMM.DLL` (9)
 

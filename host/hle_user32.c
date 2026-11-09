@@ -16,6 +16,9 @@
 static const uint32_t SCREEN[2] = {HOST_SCREEN_W, HOST_SCREEN_H};
 
 static inline uint16_t r16(uint32_t p) { uint16_t v; memcpy(&v, gptr(p), 2); return v; }
+static inline void w32(uint32_t p, uint32_t v) { memcpy(gptr(p), &v, 4); }
+static inline void w16(uint32_t p, uint16_t v) { memcpy(gptr(p), &v, 2); }
+static inline void wzero(uint32_t p, uint32_t n) { memset(gptr(p), 0, n); }
 
 H(Return0) { UNUSED; return 0; }
 H(Return1) { UNUSED; return 1; }
@@ -203,6 +206,161 @@ H(CreateDIBSection)
 
 H(GetDIBits) { UNUSED; return a[3]; }
 
+
+/* ---- Max Payne 2 / MFC 7.1 additions: geometry, menus, painting */
+static int rect_get(uint32_t p, int32_t *r) { memcpy(r, gptr(p), 16); return 1; }
+static void rect_put(uint32_t p, const int32_t *r) { memcpy(gptr(p), r, 16); }
+
+H(CopyRect) { UNUSED; int32_t r[4]; rect_get(a[1], r); rect_put(a[0], r); return 1; }
+H(SetRect) { UNUSED; int32_t r[4] = {(int32_t)a[1], (int32_t)a[2], (int32_t)a[3], (int32_t)a[4]}; rect_put(a[0], r); return 1; }
+H(SetRectEmpty) { UNUSED; int32_t z[4] = {0, 0, 0, 0}; rect_put(a[0], z); return 1; }
+H(IsRectEmpty) { UNUSED; int32_t r[4]; rect_get(a[0], r); return r[0] >= r[2] || r[1] >= r[3]; }
+H(EqualRect) { UNUSED; int32_t x[4], y[4]; rect_get(a[0], x); rect_get(a[1], y); return !memcmp(x, y, 16); }
+H(PtInRect)
+{
+    UNUSED;
+    int32_t r[4];
+    rect_get(a[0], r);
+    int32_t x = (int32_t)a[1], y = (int32_t)a[2];
+    return x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
+}
+H(IntersectRect)
+{
+    UNUSED;
+    int32_t x[4], y[4], r[4];
+    rect_get(a[1], x); rect_get(a[2], y);
+    r[0] = x[0] > y[0] ? x[0] : y[0];
+    r[1] = x[1] > y[1] ? x[1] : y[1];
+    r[2] = x[2] < y[2] ? x[2] : y[2];
+    r[3] = x[3] < y[3] ? x[3] : y[3];
+    rect_put(a[0], r);
+    return r[0] < r[2] && r[1] < r[3];
+}
+H(UnionRect)
+{
+    UNUSED;
+    int32_t x[4], y[4], r[4];
+    rect_get(a[1], x); rect_get(a[2], y);
+    r[0] = x[0] < y[0] ? x[0] : y[0];
+    r[1] = x[1] < y[1] ? x[1] : y[1];
+    r[2] = x[2] > y[2] ? x[2] : y[2];
+    r[3] = x[3] > y[3] ? x[3] : y[3];
+    rect_put(a[0], r);
+    return 1;
+}
+H(OffsetRect) { UNUSED; int32_t r[4]; rect_get(a[0], r); r[0] += (int32_t)a[1]; r[1] += (int32_t)a[2]; r[2] += (int32_t)a[1]; r[3] += (int32_t)a[2]; rect_put(a[0], r); return 1; }
+H(InflateRect) { UNUSED; int32_t r[4]; rect_get(a[0], r); r[0] -= (int32_t)a[1]; r[1] -= (int32_t)a[2]; r[2] += (int32_t)a[1]; r[3] += (int32_t)a[2]; rect_put(a[0], r); return 1; }
+
+H(GetMenuItemCount) { UNUSED; return 0; }
+H(GetMenuItemID) { UNUSED; return 0; }
+H(GetSubMenu) { UNUSED; return 0; }
+H(GetMenu) { UNUSED; return 0; }
+H(GetSystemMenu) { UNUSED; return 0; }
+H(GetTopWindow) { UNUSED; return 0; }
+H(GetDlgItem) { UNUSED; return 0; }
+H(GetWindowThreadProcessId) { UNUSED; if (a[1]) w32(a[1], 0x100); return 0x104; }
+H(MapVirtualKeyA) { UNUSED; return 0; }
+H(GetDialogBaseUnits) { UNUSED; return 0x00100008; }
+H(GetWindowDC) { UNUSED; return 0x2000; }
+H(GetDCEx) { UNUSED; return 0x2000; }
+H(BeginPaint) { UNUSED; wzero(a[1], 64); w32(a[1], 0x2000); return 0x2000; }
+H(EndPaint) { UNUSED; return 1; }
+H(ShowCursor) { UNUSED; return 0; }
+H(ClipCursor) { UNUSED; return 1; }
+H(MessageBeep) { UNUSED; return 1; }
+H(SetCursorPos) { UNUSED; return 1; }
+H(WindowFromPoint) { UNUSED; return 0; }
+H(GetClassInfoExA) { UNUSED; return 0; }
+H(GetWindowPlacement) { UNUSED; wzero(a[1], 44); return 0; }
+H(SetWindowPlacement) { UNUSED; return 0; }
+H(GetScrollInfo) { UNUSED; return 0; }
+H(SetScrollInfo) { UNUSED; return 0; }
+H(ShowScrollBar) { UNUSED; return 1; }
+
+
+/* ---- GDI text and font calls MFC 7.1 uses while laying out controls */
+H(CreateFontA) { UNUSED; return 0x2104; }
+H(GetTextExtentPoint32A)
+{
+    UNUSED;
+    char s[1024];
+    size_t n = host_cstr(a[1], s, sizeof s);
+    w32(a[2] + 0, (uint32_t)(n * 8));
+    w32(a[2] + 4, 16);
+    return 1;
+}
+H(GetTextMetricsA)
+{
+    UNUSED;
+    wzero(a[1], 60);
+    w32(a[1] + 0, 16);                /* tmHeight */
+    w32(a[1] + 4, 12);                /* tmAscent */
+    w32(a[1] + 8, 4);                 /* tmDescent */
+    w32(a[1] + 12, 2);                /* tmInternalLeading */
+    w32(a[1] + 16, 0);                /* tmExternalLeading */
+    w32(a[1] + 20, 8);                /* tmAveCharWidth */
+    w32(a[1] + 24, 8);                /* tmMaxCharWidth */
+    w32(a[1] + 28, 400);              /* tmWeight */
+    w16(a[1] + 48, 32);               /* tmFirstChar */
+    w16(a[1] + 50, 255);              /* tmLastChar */
+    w16(a[1] + 52, 63);               /* tmDefaultChar */
+    w16(a[1] + 54, 32);               /* tmBreakChar */
+    w16(a[1] + 58, 96);               /* tmDigitizedAspectX */
+    w16(a[1] + 60, 96);               /* tmDigitizedAspectY */
+    return 1;
+}
+H(TextOutA) { UNUSED; return 1; }
+H(ExtTextOutA) { UNUSED; return 1; }
+H(DrawTextExA) { UNUSED; return 0; }
+H(GetTextFaceA)
+{
+    UNUSED;
+    const char *s = "Arial";
+    size_t n = strlen(s);
+    if (a[2] == 0)
+        return (uint32_t)n;
+    if (n > a[2] - 1)
+        n = a[2] - 1;
+    memcpy(gptr(a[1]), s, n);
+    gptr(a[1])[n] = 0;
+    return (uint32_t)n;
+}
+H(GetCharWidthA) { UNUSED; if (a[3]) wzero(a[3], 4u * (a[2] - a[1] + 1)); return 1; }
+H(SetTextAlign) { UNUSED; return 0; }
+H(GetTextAlign) { UNUSED; return 0; }
+H(GetBkMode) { UNUSED; return 1; }
+H(GetBkColor) { UNUSED; return 0x00FFFFFF; }
+H(GetTextColor) { UNUSED; return 0; }
+H(SetROP2) { UNUSED; return 13; }
+H(GetROP2) { UNUSED; return 13; }
+H(SetPolyFillMode) { UNUSED; return 1; }
+H(GetPolyFillMode) { UNUSED; return 1; }
+H(SetStretchBltMode) { UNUSED; return 3; }
+H(GetStretchBltMode) { UNUSED; return 3; }
+H(SaveDC) { UNUSED; return 1; }
+H(RestoreDC) { UNUSED; return 1; }
+H(RectVisible) { UNUSED; return 1; }
+H(PtVisible) { UNUSED; return 1; }
+H(GetClipBox) { UNUSED; int32_t r[4] = {0, 0, (int32_t)SCREEN[0], (int32_t)SCREEN[1]}; rect_put(a[1], r); return 1; }
+H(GetDCOrgEx) { UNUSED; w32(a[0], 0); w32(a[0] + 4, 0); return 1; }
+H(CreateSolidBrush) { UNUSED; return 0x2105; }
+H(CreatePen) { UNUSED; return 0x2106; }
+H(CreateRectRgn) { UNUSED; return 0x2107; }
+H(CreateRectRgnIndirect) { UNUSED; return 0x2107; }
+H(DeleteMetaFile) { UNUSED; return 1; }
+H(PlayMetaFile) { UNUSED; return 1; }
+H(EnumMetaFile) { UNUSED; return 1; }
+H(SetPixel) { UNUSED; return 0; }
+H(GetPixel) { UNUSED; return 0; }
+H(LineTo) { UNUSED; return 1; }
+H(MoveToEx) { UNUSED; if (a[2]) { w32(a[2], 0); w32(a[2] + 4, 0); } return 1; }
+H(Rectangle) { UNUSED; return 1; }
+H(Ellipse) { UNUSED; return 1; }
+H(PatBlt) { UNUSED; return 1; }
+H(StretchDIBits) { UNUSED; return 1; }
+H(StretchBlt) { UNUSED; return 1; }
+H(SetBrushOrgEx) { UNUSED; if (a[3]) { w32(a[3], 0); w32(a[3] + 4, 0); } return 1; }
+
 const HleDef hle_user32[] = {
     {U, "GetSystemMetrics", 1, STDCALL, GetSystemMetrics},
     {U, "GetDC", 1, STDCALL, GetDC},
@@ -246,5 +404,82 @@ const HleDef hle_user32[] = {
     {G, "GetObjectA", 3, STDCALL, Return0},
     {G, "CreateDIBSection", 6, STDCALL, CreateDIBSection},
     {G, "GetDIBits", 7, STDCALL, GetDIBits},
+    {U, "CopyRect", 2, STDCALL, CopyRect},
+    {U, "SetRect", 5, STDCALL, SetRect},
+    {U, "SetRectEmpty", 1, STDCALL, SetRectEmpty},
+    {U, "IsRectEmpty", 1, STDCALL, IsRectEmpty},
+    {U, "EqualRect", 2, STDCALL, EqualRect},
+    {U, "PtInRect", 3, STDCALL, PtInRect},
+    {U, "IntersectRect", 3, STDCALL, IntersectRect},
+    {U, "UnionRect", 3, STDCALL, UnionRect},
+    {U, "OffsetRect", 3, STDCALL, OffsetRect},
+    {U, "InflateRect", 3, STDCALL, InflateRect},
+    {U, "GetMenuItemCount", 1, STDCALL, GetMenuItemCount},
+    {U, "GetMenuItemID", 2, STDCALL, GetMenuItemID},
+    {U, "GetSubMenu", 2, STDCALL, GetSubMenu},
+    {U, "GetMenu", 1, STDCALL, GetMenu},
+    {U, "GetSystemMenu", 2, STDCALL, GetSystemMenu},
+    {U, "GetTopWindow", 1, STDCALL, GetTopWindow},
+    {U, "GetDlgItem", 2, STDCALL, GetDlgItem},
+    {U, "GetWindowThreadProcessId", 2, STDCALL, GetWindowThreadProcessId},
+    {U, "MapVirtualKeyA", 2, STDCALL, MapVirtualKeyA},
+    {U, "GetDialogBaseUnits", 0, STDCALL, GetDialogBaseUnits},
+    {U, "GetWindowDC", 1, STDCALL, GetWindowDC},
+    {U, "GetDCEx", 3, STDCALL, GetDCEx},
+    {U, "BeginPaint", 2, STDCALL, BeginPaint},
+    {U, "EndPaint", 2, STDCALL, EndPaint},
+    {U, "ShowCursor", 1, STDCALL, ShowCursor},
+    {U, "ClipCursor", 1, STDCALL, ClipCursor},
+    {U, "MessageBeep", 1, STDCALL, MessageBeep},
+    {U, "SetCursorPos", 2, STDCALL, SetCursorPos},
+    {U, "WindowFromPoint", 2, STDCALL, WindowFromPoint},
+    {U, "GetClassInfoExA", 3, STDCALL, GetClassInfoExA},
+    {U, "GetWindowPlacement", 2, STDCALL, GetWindowPlacement},
+    {U, "SetWindowPlacement", 2, STDCALL, SetWindowPlacement},
+    {U, "GetScrollInfo", 3, STDCALL, GetScrollInfo},
+    {U, "SetScrollInfo", 4, STDCALL, SetScrollInfo},
+    {U, "ShowScrollBar", 3, STDCALL, ShowScrollBar},
+    {G, "CreateFontA", 14, STDCALL, CreateFontA},
+    {G, "GetTextExtentPoint32A", 4, STDCALL, GetTextExtentPoint32A},
+    {G, "GetTextMetricsA", 2, STDCALL, GetTextMetricsA},
+    {G, "TextOutA", 5, STDCALL, TextOutA},
+    {G, "ExtTextOutA", 8, STDCALL, ExtTextOutA},
+    {G, "DrawTextExA", 6, STDCALL, DrawTextExA},
+    {G, "GetTextFaceA", 3, STDCALL, GetTextFaceA},
+    {G, "GetCharWidthA", 4, STDCALL, GetCharWidthA},
+    {G, "SetTextAlign", 2, STDCALL, SetTextAlign},
+    {G, "GetTextAlign", 1, STDCALL, GetTextAlign},
+    {G, "GetBkMode", 1, STDCALL, GetBkMode},
+    {G, "GetBkColor", 1, STDCALL, GetBkColor},
+    {G, "GetTextColor", 1, STDCALL, GetTextColor},
+    {G, "SetROP2", 2, STDCALL, SetROP2},
+    {G, "GetROP2", 1, STDCALL, GetROP2},
+    {G, "SetPolyFillMode", 2, STDCALL, SetPolyFillMode},
+    {G, "GetPolyFillMode", 1, STDCALL, GetPolyFillMode},
+    {G, "SetStretchBltMode", 2, STDCALL, SetStretchBltMode},
+    {G, "GetStretchBltMode", 1, STDCALL, GetStretchBltMode},
+    {G, "SaveDC", 1, STDCALL, SaveDC},
+    {G, "RestoreDC", 2, STDCALL, RestoreDC},
+    {G, "RectVisible", 2, STDCALL, RectVisible},
+    {G, "PtVisible", 3, STDCALL, PtVisible},
+    {G, "GetClipBox", 2, STDCALL, GetClipBox},
+    {G, "GetDCOrgEx", 2, STDCALL, GetDCOrgEx},
+    {G, "CreateSolidBrush", 1, STDCALL, CreateSolidBrush},
+    {G, "CreatePen", 3, STDCALL, CreatePen},
+    {G, "CreateRectRgn", 4, STDCALL, CreateRectRgn},
+    {G, "CreateRectRgnIndirect", 1, STDCALL, CreateRectRgnIndirect},
+    {G, "DeleteMetaFile", 1, STDCALL, DeleteMetaFile},
+    {G, "PlayMetaFile", 2, STDCALL, PlayMetaFile},
+    {G, "EnumMetaFile", 3, STDCALL, EnumMetaFile},
+    {G, "SetPixel", 4, STDCALL, SetPixel},
+    {G, "GetPixel", 3, STDCALL, GetPixel},
+    {G, "LineTo", 3, STDCALL, LineTo},
+    {G, "MoveToEx", 4, STDCALL, MoveToEx},
+    {G, "Rectangle", 5, STDCALL, Rectangle},
+    {G, "Ellipse", 5, STDCALL, Ellipse},
+    {G, "PatBlt", 6, STDCALL, PatBlt},
+    {G, "StretchDIBits", 14, STDCALL, StretchDIBits},
+    {G, "StretchBlt", 11, STDCALL, StretchBlt},
+    {G, "SetBrushOrgEx", 4, STDCALL, SetBrushOrgEx},
     {NULL, NULL, 0, 0, NULL},
 };

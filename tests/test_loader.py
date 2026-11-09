@@ -17,7 +17,7 @@ from mp2recomp.check import check_game
 from mp2recomp.modules import MODULES, MODULE_BASES, ROOT
 
 HOST = ROOT / "build" / "mp2host"
-LIB = ROOT / "build-lift" / "libstartup.dylib"
+LIB = Path(os.environ.get("MP2_TEST_LIB", str(ROOT / "build-lift" / "libstartup.dylib")))
 
 
 def _fixups(pe):
@@ -131,9 +131,10 @@ class LoaderImageTests(unittest.TestCase):
         for m in MODULES:
             pe = pefile.PE(str(self.check.paths[m.rel]))
             img = (self.out / (m.name.lower() + ".bin")).read_bytes()
+            base = pe.OPTIONAL_HEADER.ImageBase
             for ent in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []):
                 for imp in ent.imports:
-                    va = struct.unpack_from("<I", img, imp.address)[0]
+                    va = struct.unpack_from("<I", img, imp.address - base)[0]
                     self.assertNotEqual(va, 0, "%s: unbound %s!%s" % (
                         m.rel, ent.dll.decode("latin1"), imp.name or imp.ordinal))
 

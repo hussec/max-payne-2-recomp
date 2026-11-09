@@ -972,6 +972,155 @@ H(SetCurrentDirectoryA)
     return 1;
 }
 
+
+/* ---- Max Payne 2 / MSVC 7.1 additions */
+H(VirtualQuery)
+{
+    UNUSED;
+    if (a[2] < 28)
+        return 0;
+    w32(a[1] + 0, a[0]);
+    w32(a[1] + 4, a[0] & 0xFFFF0000u);
+    w32(a[1] + 8, 0x04);              /* PAGE_READWRITE */
+    w32(a[1] + 12, 0x1000);           /* RegionSize */
+    w32(a[1] + 16, 0x1000);           /* MEM_COMMIT */
+    w32(a[1] + 20, 0x04);             /* PAGE_READWRITE */
+    w32(a[1] + 24, 0x20000);          /* MEM_PRIVATE */
+    return 28;
+}
+
+H(GetSystemInfo)
+{
+    UNUSED;
+    w32(a[0] + 0, 0);                 /* x86 */
+    w32(a[0] + 4, 0x1000);
+    w32(a[0] + 8, 0x10000);
+    w32(a[0] + 12, 0x7FFEFFFF);
+    w32(a[0] + 16, 1);
+    w32(a[0] + 20, 1);
+    w32(a[0] + 24, 586);
+    w32(a[0] + 28, 0x10000);
+    w16(a[0] + 32, 6);
+    w16(a[0] + 34, 0x0A00);
+    return 0;
+}
+
+H(IsDebuggerPresent) { UNUSED; return 0; }
+H(DebugBreak) { UNUSED; return 0; }
+
+H(GetTimeFormatA) { UNUSED; return 0; }   /* caller falls back to its default format */
+H(GetDateFormatA) { UNUSED; return 0; }
+
+H(GetProfileIntA) { UNUSED; return a[2]; }
+H(GetPrivateProfileIntA) { UNUSED; return a[3]; }
+
+H(GetPrivateProfileStringA)
+{
+    UNUSED;
+    char dflt[1024];
+    host_cstr(a[2], dflt, sizeof dflt);
+    size_t n = strlen(dflt);
+    if (a[4] == 0)
+        return 0;
+    if (n > a[4] - 1)
+        n = a[4] - 1;
+    memcpy(gptr(a[3]), dflt, n);
+    gptr(a[3])[n] = 0;
+    return (uint32_t)n;
+}
+H(WritePrivateProfileStringA) { UNUSED; return 1; }
+
+H(SetCurrentDirectoryW)
+{
+    UNUSED;
+    char s[1024];
+    uint16_t w[1024];
+    size_t n = host_wstr(a[0], w, sizeof w / sizeof w[0]);
+    for (size_t i = 0; i < n; i++)
+        s[i] = (char)w[i];
+    s[n] = 0;
+    set_cwd(s);
+    return 1;
+}
+H(CreateDirectoryW) { UNUSED; return 1; }
+H(DeleteFileW) { UNUSED; return 1; }
+H(MoveFileW) { UNUSED; return 1; }
+H(MoveFileA) { UNUSED; return 1; }
+
+H(GetWindowsDirectoryA)
+{
+    UNUSED;
+    const char *s = "C:\\WINDOWS";
+    size_t n = strlen(s);
+    if (a[2] == 0)
+        return (uint32_t)n;
+    if (n > a[2] - 1)
+        n = a[2] - 1;
+    memcpy(gptr(a[1]), s, n);
+    gptr(a[1])[n] = 0;
+    return (uint32_t)n;
+}
+
+H(GlobalFindAtomA) { UNUSED; return 0; }
+H(GlobalGetAtomNameA) { UNUSED; return 0; }
+
+H(lstrcmpW)
+{
+    UNUSED;
+    uint16_t x[2048], y[2048];
+    host_wstr(a[0], x, sizeof x / sizeof x[0]);
+    host_wstr(a[1], y, sizeof y / sizeof y[0]);
+    size_t i = 0;
+    while (x[i] && x[i] == y[i])
+        i++;
+    return (uint32_t)(int32_t)(x[i] - y[i]);
+}
+
+H(lstrcmpiW)
+{
+    UNUSED;
+    uint16_t x[2048], y[2048];
+    host_wstr(a[0], x, sizeof x / sizeof x[0]);
+    host_wstr(a[1], y, sizeof y / sizeof y[0]);
+    size_t i = 0;
+    for (;; i++) {
+        uint16_t p = x[i], q = y[i];
+        if (p >= 'A' && p <= 'Z') p = (uint16_t)(p + 32);
+        if (q >= 'A' && q <= 'Z') q = (uint16_t)(q + 32);
+        if (p != q || !p)
+            return (uint32_t)(int32_t)(p - q);
+    }
+}
+
+H(lstrcpyW)
+{
+    UNUSED;
+    uint32_t i = 0;
+    for (;; i++) {
+        uint16_t v = r16(a[1] + 2 * i);
+        w16(a[0] + 2 * i, v);
+        if (!v)
+            break;
+    }
+    return a[0];
+}
+
+H(lstrcpynW)
+{
+    UNUSED;
+    uint32_t i = 0;
+    while (i + 1 < a[2]) {
+        uint16_t v = r16(a[1] + 2 * i);
+        w16(a[0] + 2 * i, v);
+        if (!v)
+            return a[0];
+        i++;
+    }
+    if (a[2])
+        w16(a[0] + 2 * i, 0);
+    return a[0];
+}
+
 const HleDef hle_kernel32[] = {
     {K, "GetVersion", 0, STDCALL, GetVersion},
     {K, "GetVersionExA", 1, STDCALL, GetVersionExA},
@@ -1119,5 +1268,27 @@ const HleDef hle_kernel32[] = {
     {K, "LoadResource", 2, STDCALL, LoadResource},
     {K, "LockResource", 1, STDCALL, LockResource},
     {K, "SizeofResource", 2, STDCALL, SizeofResource},
+    {K, "VirtualQuery", 3, STDCALL, VirtualQuery},
+    {K, "GetSystemInfo", 1, STDCALL, GetSystemInfo},
+    {K, "IsDebuggerPresent", 0, STDCALL, IsDebuggerPresent},
+    {K, "DebugBreak", 0, STDCALL, DebugBreak},
+    {K, "GetTimeFormatA", 6, STDCALL, GetTimeFormatA},
+    {K, "GetDateFormatA", 6, STDCALL, GetDateFormatA},
+    {K, "GetProfileIntA", 3, STDCALL, GetProfileIntA},
+    {K, "GetPrivateProfileIntA", 4, STDCALL, GetPrivateProfileIntA},
+    {K, "GetPrivateProfileStringA", 6, STDCALL, GetPrivateProfileStringA},
+    {K, "WritePrivateProfileStringA", 4, STDCALL, WritePrivateProfileStringA},
+    {K, "SetCurrentDirectoryW", 1, STDCALL, SetCurrentDirectoryW},
+    {K, "CreateDirectoryW", 2, STDCALL, CreateDirectoryW},
+    {K, "DeleteFileW", 1, STDCALL, DeleteFileW},
+    {K, "MoveFileW", 2, STDCALL, MoveFileW},
+    {K, "MoveFileA", 2, STDCALL, MoveFileA},
+    {K, "GetWindowsDirectoryA", 2, STDCALL, GetWindowsDirectoryA},
+    {K, "GlobalFindAtomA", 1, STDCALL, GlobalFindAtomA},
+    {K, "GlobalGetAtomNameA", 3, STDCALL, GlobalGetAtomNameA},
+    {K, "lstrcmpW", 2, STDCALL, lstrcmpW},
+    {K, "lstrcmpiW", 2, STDCALL, lstrcmpiW},
+    {K, "lstrcpyW", 2, STDCALL, lstrcpyW},
+    {K, "lstrcpynW", 3, STDCALL, lstrcpynW},
     {NULL, NULL, 0, 0, NULL},
 };
