@@ -90,3 +90,23 @@ function** in `.text` (`xor eax, eax; ...`) that the linear walk of `f_7c34af54`
 The table is filled at run time, so the static address-taken/relocation scan never sees the
 pointer. Adding `0x7c34b01c` to `--aux-entries-file` is the fix: it is code, so `build.py` lifts
 it as a separate entry and `lift_call_ret` finds it in the table.
+
+## 2026-11-09 — full lift and the real exe entry
+
+The 27-module lift is **67,033 entries / 49 MB** (`build-lift/liblifted_game.dylib`).  With it,
+`mp2host` runs every DllMain (`x_shareddb`, `x_helpers`, `x_message`, `x_level`,
+`x_levelruntime`, `x_physicalsimulation`, `x_audio`, `x_modes`, `x_basicmodes`, `x_input`,
+`x_gameobjects`, `kf2`, `psyslib`, `t_graph`, `sysinfo`, … all return 1) and calls the exe entry
+point `0x4d34f0`.
+
+MFC creates its window (`RegisterClassA`, `CreateWindowExA`, `SendMessageA(WM_SETICON)`), then
+start-up reaches `rlmfc.dll+0x17700` — the one rlmfc function that had been dropped for a
+`loope`.  LOOP/LOOPE/LOOPNE are now lifted; the next full build removes that drop.
+
+The full library also carries the SSE/3DNow additions (`movd`, `movlps/hps`, packed/scalar
+float ops, `shufps`, `punpck*`, `pfmul/pfadd/pswapd`) needed by the D3D8 driver and Bink.
+Incremental full rebuilds are now cheap: `build_game.py` only deletes the object dir with
+`--clean`.
+
+Next after the rebuild: run without `--no-plugins`, and follow the first missing import or
+dropped-function address.  The D3D8 driver is the next major subsystem.
