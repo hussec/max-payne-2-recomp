@@ -582,7 +582,7 @@ static uint32_t g_heap_idx[2] = {UINT32_MAX, UINT32_MAX};
 
 static const HleDef *find_def(const char *dll, const char *name)
 {
-    static const HleDef *const tables[] = {hle_kernel32, hle_files, hle_user32, hle_winsys, hle_advapi32, hle_shlwapi, hle_d3d8, hle_dshow, hle_dsound, hle_dinput};
+    static const HleDef *const tables[] = {hle_kernel32, hle_files, hle_user32, hle_winsys, hle_advapi32, hle_shlwapi, hle_ole32, hle_d3d8, hle_dshow, hle_dsound, hle_dinput};
     for (size_t t = 0; t < sizeof tables / sizeof *tables; t++)
         for (const HleDef *d = tables[t]; d->name; d++)
             if (strcmp(d->name, name) == 0 && strcmp(d->dll, dll) == 0)

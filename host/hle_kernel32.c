@@ -1045,6 +1045,9 @@ H(GetDateFormatA) { UNUSED; return 0; }
 H(InitializeCriticalSectionAndSpinCount) { UNUSED; return 1; }
 H(SetCriticalSectionSpinCount) { UNUSED; return 0; }
 H(TryEnterCriticalSection) { UNUSED; return 1; }
+H(FreeResource) { UNUSED; return 0; }
+H(FindResourceExA) { UNUSED; return 0; }
+H(EnumResourceLanguagesA) { UNUSED; return 0; }
 H(GetProfileIntA) { UNUSED; return a[2]; }
 H(GetPrivateProfileIntA) { UNUSED; return a[3]; }
 
@@ -1319,6 +1322,9 @@ const HleDef hle_kernel32[] = {
     {K, "InitializeCriticalSectionAndSpinCount", 2, STDCALL, InitializeCriticalSectionAndSpinCount},
     {K, "SetCriticalSectionSpinCount", 2, STDCALL, SetCriticalSectionSpinCount},
     {K, "TryEnterCriticalSection", 1, STDCALL, TryEnterCriticalSection},
+    {K, "FreeResource", 1, STDCALL, FreeResource},
+    {K, "FindResourceExA", 4, STDCALL, FindResourceExA},
+    {K, "EnumResourceLanguagesA", 5, STDCALL, EnumResourceLanguagesA},
     {K, "GetProfileIntA", 3, STDCALL, GetProfileIntA},
     {K, "GetPrivateProfileIntA", 4, STDCALL, GetPrivateProfileIntA},
     {K, "GetPrivateProfileStringA", 6, STDCALL, GetPrivateProfileStringA},
