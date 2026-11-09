@@ -87,11 +87,12 @@ def main(argv=None):
             continue
         stem = Path(m.name).stem.lower()
         inv = inv_dir / (stem + "_functions.json")
-        print("[%d/%d] inventory of %s" % (i, len(mods), m.rel), flush=True)
-        cmd = [sys.executable, HERE / "functions.py", p, "-o", inv]
-        if m.name.lower() == "mfc71.dll":
-            cmd.append("--no-gap")   # MFC71 has 6k exports; a full gap scan is very slow
-        run(cmd)
+        if not a.skip_inventory:
+            print("[%d/%d] inventory of %s" % (i, len(mods), m.rel), flush=True)
+            cmd = [sys.executable, HERE / "functions.py", p, "-o", inv]
+            if m.name.lower() == "mfc71.dll":
+                cmd.append("--no-gap")   # MFC71 has 6k exports; a full gap scan is very slow
+            run(cmd)
         if not inv.exists():
             print("missing inventory %s (run without --skip-inventory)" % inv, file=sys.stderr)
             return 2
