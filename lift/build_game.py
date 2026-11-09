@@ -76,7 +76,7 @@ def main(argv=None):
     lib.parent.mkdir(parents=True, exist_ok=True)
     if a.clean:
         shutil.rmtree(out_dir, ignore_errors=True)
-    shutil.rmtree(Path(str(lib).rsplit(".", 1)[0] + ".obj"), ignore_errors=True)
+        shutil.rmtree(Path(str(lib).rsplit(".", 1)[0] + ".obj"), ignore_errors=True)
 
     t0 = time.time()
     specs = []
