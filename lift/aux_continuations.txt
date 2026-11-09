@@ -23,3 +23,7 @@
 0x1082cd9e
 0x1083236a
 0x110038a4
+# MSVC 7.1 CRT initializer table entry at msvcr71 RVA 0x4b01c points at RVA 0xb01c, a
+# real function that the linear walk of f_7c34af54 swallowed.  The table is filled at
+# run time, so the static address-taken scan does not see it; lift it as an aux entry.
+0x7c34b01c

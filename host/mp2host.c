@@ -816,12 +816,22 @@ static void host_call_guest(CPU *c, uint32_t addr)
         host_hle(c, (addr - STUB_BASE) / STUB_STRIDE);
         return;
     }
+    if (getenv("MP2HOST_VERBOSE")) {
+        static int n;
+        if (n++ < 40)
+            fprintf(stderr, "[cg] target=%s return=%s eip=%08x esi=%08x edi=%08x\n",
+                    host_module_at(addr), host_module_at(r32(c->r[ESP])), c->eip, c->r[ESI], c->r[EDI]);
+    }
     if (lifted(addr)) {                       /* a target the translator could not see as lifted */
         L.host_call(c, addr, STUB_BASE);
         return;
     }
-    host_fatal("guest code at %s is not lifted (reached from lifted code; [esp] %s)", host_module_at(addr),
-               host_module_at(r32(c->r[ESP])));
+    {
+        char at[96], rt[96];
+        snprintf(at, sizeof at, "%s", host_module_at(addr));
+        snprintf(rt, sizeof rt, "%s", host_module_at(r32(c->r[ESP])));
+        host_fatal("guest code at %s is not lifted (reached from lifted code; [esp] %s)", at, rt);
+    }
 }
 
 /* emu/mpemu.py Emu.call: the dead SEH records below the stack the call starts from are unlinked, the arguments and

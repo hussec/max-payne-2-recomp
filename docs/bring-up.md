@@ -84,13 +84,9 @@ relocation or the HLE that feeds it.
 
 ### The 0x4b01c frontier, precisely
 
-The CRT's `_initterm` loop (`msvcr71+0x1da3`) loads a function pointer from its initializer table
-and calls it. The pointer is `0x7c34b01c` (`msvcr71` RVA `0x4b01c`), which the inventory does not
-have as a function entry. It is not a gap-scan find and not marked address-taken: the linear walk
-of the surrounding function (`f_7c34af54`) swallowed the bytes, and the table entry is in the
-module's `.rdata`/`.data` tail rather than in a section the inventory treats as code. Adding it to
-`--aux-entries-file` does not help because `build.py` refuses aux entries outside `image.is_code`.
-
-The next step is an inventory rule (or a `--extra-entries` list that bypasses `is_code`) for
-initializer-table targets, validated against the MP1 emulator oracle. That is a lifter-level fix,
-not a host one.
+The CRT's `_initterm` loop (`msvcr71+0x1da3`) walks a table at `msvcr71` RVA `0x4b01c`
+(`.data`). The entry it reads is `0x7c34b01c` (`msvcr71` RVA `0xb01c`), which is a **real
+function** in `.text` (`xor eax, eax; ...`) that the linear walk of `f_7c34af54` swallowed.
+The table is filled at run time, so the static address-taken/relocation scan never sees the
+pointer. Adding `0x7c34b01c` to `--aux-entries-file` is the fix: it is code, so `build.py` lifts
+it as a separate entry and `lift_call_ret` finds it in the table.
