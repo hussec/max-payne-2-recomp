@@ -1320,7 +1320,7 @@ static void usage(void)
                     "       [--intro skip|play] [--game-mode fullscreen|windowed] [--capture DIR --capture-frames N,...]\n"
                     "       [--audio device|null|off] [--audio-wav FILE] [--input F:ACTION,...] [--anchor TEXT]\n"
                     "       [--anchor-frames N] [--resolution WxH] [--sim-fps N] [--pad modern|classic]\n"
-                    "       [--pad-look N] [--pad-invert] [--load-all] [--dump-images DIR] [--import-report FILE]\n"
+                    "       [--pad-look N] [--pad-invert] [--load-all] [--no-plugins] [--dump-images DIR] [--import-report FILE]\n"
                     "  --window: show the game in a Metal window and play it with keyboard and mouse (until the window\n"
                     "  is closed or --frames N); --capture: write those frames as MPD3 streams (frame_NNN.mpd3); --audio:\n"
                     "  sound on the default device (the default with --window), mixed silently in real time, or none;\n"
@@ -1338,7 +1338,7 @@ char g_cmdline[256] = "\"C:\\MaxPayne2\\maxpayne2.exe\" -nodialog";
 int main(int argc, char **argv)
 {
     const char *libpath = NULL, *trace = NULL, *dump_dir = NULL, *import_report = NULL;
-    int window = 0, intro = -1, audio = -3, load_all = 0;
+    int window = 0, intro = -1, audio = -3, load_all = 0, no_plugins = 0;
     const char *game_mode = NULL, *audio_wav = NULL;
     uint32_t res_w = 0, res_h = 0;
     int pad_modern = 1, pad_invert = 0;
@@ -1423,6 +1423,8 @@ int main(int argc, char **argv)
             import_report = argv[++i];
         else if (!strcmp(argv[i], "--load-all"))
             load_all = 1;
+        else if (!strcmp(argv[i], "--no-plugins"))
+            no_plugins = 1;
         else
             usage();
     }
@@ -1474,6 +1476,8 @@ int main(int argc, char **argv)
 
     /* mpemu.boot(with_exe=True): the DLLs, then the exe, then the imports of all of them */
     for (size_t i = 0; i < sizeof GAME_DLLS / sizeof *GAME_DLLS; i++) {
+        if (no_plugins && (!strncasecmp(GAME_DLLS[i], "X_", 2) || strstr(GAME_DLLS[i], "MFC.dll")))
+            continue;                       /* a bring-up run with the exe's X_* imports stubbed */
         char path[1024], name[64];
         const char *slash = strrchr(GAME_DLLS[i], '/');
         snprintf(name, sizeof name, "%s", slash ? slash + 1 : GAME_DLLS[i]);
@@ -1528,7 +1532,7 @@ int main(int argc, char **argv)
     /* run_dll_mains */
     for (size_t i = 0; i < sizeof GAME_DLLS / sizeof *GAME_DLLS; i++) {
         Module *m = host_find_module(GAME_DLLS[i]);
-        if (!m->entry)
+        if (!m || !m->entry)
             continue;
         uint32_t args[3] = {m->base, 1, 0};
         uint32_t r = call_top(m->entry, 3, args);
