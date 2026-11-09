@@ -32,6 +32,18 @@ from modbases import IMAGE_REL_BASED_HIGHLOW, highlow_fixups, target_base  # noq
 IMAGE_SCN_MEM_EXECUTE = 0x20000000
 # Imports that never return (bare names, DLL prefix stripped).
 NORETURN = {"_CxxThrowException", "exit", "_exit", "abort", "ExitProcess", "RaiseException"}
+# Guest functions that never return although no import says so: MSVC static-initializer/throw helpers
+# whose body ends in a call to _CxxThrowException followed by int3 padding.  Code after a direct call
+# to one is data (usually a jump table), so the linear walk must stop there.
+NORETURN_TARGETS = {
+    # e2_d3d8_driver_mfc's static-initializer/error helpers: each ends in `call <_CxxThrowException
+    # thunk>; pop; int3` and never returns, so the jump table that follows it is data.  Found by
+    # scanning the driver for functions that call its throw thunk (0x11455620) and end in int3.
+    0x1140195D, 0x114021A0, 0x11402230, 0x114022C0, 0x11404214, 0x11406EE0, 0x11408EE0, 0x11408F70,
+    0x11409DD8, 0x1140A2C2, 0x1140A86A, 0x11419BE8, 0x1141A0D2, 0x1141A67A, 0x1141B170, 0x1141E670,
+    0x1141EB0E, 0x1141F66D, 0x1141F9B7, 0x1141FD76, 0x1141FF1F, 0x1142001D, 0x11420127, 0x11420540,
+    0x11422CE0, 0x11423229,
+}
 TERMINATORS = {"ret", "retf", "retn", "iret", "iretd", "hlt", "int3", "ud2"}
 ODD_MNEMONICS = {"cpuid", "rdtsc", "pushal", "pushad", "popal", "popad", "pushfd", "popfd",
                  "pushf", "popf", "emms", "movq", "movd", "int", "in", "out", "cli", "sti",

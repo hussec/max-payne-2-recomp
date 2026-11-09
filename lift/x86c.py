@@ -33,7 +33,7 @@ from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-from functions import NORETURN, delay_imports, find_switch  # noqa: E402  (shared with the inventory)
+from functions import NORETURN, NORETURN_TARGETS, delay_imports, find_switch  # noqa: E402  (shared with the inventory)
 from modbases import highlow_fixups, target_base  # noqa: E402
 
 RUNTIME = os.path.join(HERE, "runtime")
@@ -915,6 +915,8 @@ def _is_noreturn_call(image, ins):
         return False
     op = ins.operands[0]
     if op.type == X86_OP_IMM:
+        if (op.imm & 0xffffffff) in NORETURN_TARGETS:
+            return True
         slot = _thunk_slot(image, op.imm & 0xffffffff)
     else:
         slot = _mem_iat_slot(image, op)
