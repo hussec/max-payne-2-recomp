@@ -10,9 +10,9 @@ function, as before.  The 128-bit values are two little-endian 64-bit halves.
 """
 import re
 
-from capstone.x86 import X86_OP_MEM, X86_OP_REG
+from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-from x86c import Reject, _MD, ea, handler
+from x86c import Reject, _MD, ea, get, handler, put
 
 _XMM = re.compile(r"xmm(\d+)$")
 
@@ -169,3 +169,297 @@ def h_ldmxcsr(ctx, ins):
     if op.type != X86_OP_MEM:
         raise Reject("ldmxcsr: memory operand required")
     return ["(void)rd32(c, %s);" % ea(op)]
+
+
+# ---------------------------------------------------------------- integer/float lanes
+
+def _xmm_or_mem(op, out, name="v"):
+    r = _xmm(op)
+    if r is not None:
+        out.append("uint64_t %s0 = lift_xmm[%d][0], %s1 = lift_xmm[%d][1];" % (name, r, name, r))
+    else:
+        a = ea(op)
+        out.append("uint64_t %s0 = rd64(c, %s), %s1 = rd64(c, %s + 8);" % (name, a, name, a))
+    return name
+
+
+def _store128(dst, x0, x1):
+    return _dst(dst, x0, x1)
+
+
+@handler("movd")
+def h_movd(ctx, ins):
+    dst, src = ins.operands
+    dr, sr = _xmm(dst), _xmm(src)
+    if dr is not None and sr is None:
+        if src.type == X86_OP_MEM:
+            return ["lift_xmm[%d][0] = rd32(c, %s); lift_xmm[%d][1] = 0;" % (dr, ea(src), dr)]
+        return ["lift_xmm[%d][0] = %s; lift_xmm[%d][1] = 0;" % (dr, get(src, 4), dr)]
+    if dr is None and sr is not None:
+        if dst.type == X86_OP_MEM:
+            return ["wr32(c, %s, (uint32_t)lift_xmm[%d][0]);" % (ea(dst), sr)]
+        return [put(dst, 4, "(uint32_t)lift_xmm[%d][0]" % sr)]
+    raise Reject("movd: need one xmm and one r/m32")
+
+
+@handler("movq_sse")
+def h_movq64(ctx, ins):   # not a real mnemonic: ops_misc owns the MMX movq
+    dst, src = ins.operands
+    dr, sr = _xmm(dst), _xmm(src)
+    if dr is not None and sr is None:
+        if src.type == X86_OP_MEM:
+            return ["lift_xmm[%d][0] = rd64(c, %s); lift_xmm[%d][1] = 0;" % (dr, ea(src), dr)]
+        return ["lift_xmm[%d][0] = %s; lift_xmm[%d][1] = 0;" % (dr, get(src, 8), dr)]
+    if dr is None and sr is not None:
+        if dst.type == X86_OP_MEM:
+            return ["wr64(c, %s, lift_xmm[%d][0]);" % (ea(dst), sr)]
+        return [put(dst, 8, "lift_xmm[%d][0]" % sr)]
+    raise Reject("movq: need one xmm and one r/m64")
+
+
+@handler("movlps", "movlpd")
+def h_movlps(ctx, ins):
+    dst, src = ins.operands
+    dr, sr = _xmm(dst), _xmm(src)
+    if dr is not None:
+        if src.type != X86_OP_MEM:
+            raise Reject("movlps: memory source required")
+        return ["lift_xmm[%d][0] = rd64(c, %s);" % (dr, ea(src))]
+    if sr is not None:
+        if dst.type != X86_OP_MEM:
+            raise Reject("movlps: memory destination required")
+        return ["wr64(c, %s, lift_xmm[%d][0]);" % (ea(dst), sr)]
+    raise Reject("movlps: one xmm operand required")
+
+
+@handler("movhps", "movhpd")
+def h_movhps(ctx, ins):
+    dst, src = ins.operands
+    dr, sr = _xmm(dst), _xmm(src)
+    if dr is not None:
+        if src.type != X86_OP_MEM:
+            raise Reject("movhps: memory source required")
+        return ["lift_xmm[%d][1] = rd64(c, %s);" % (dr, ea(src))]
+    if sr is not None:
+        if dst.type != X86_OP_MEM:
+            raise Reject("movhps: memory destination required")
+        return ["wr64(c, %s, lift_xmm[%d][1]);" % (ea(dst), sr)]
+    raise Reject("movhps: one xmm operand required")
+
+
+@handler("movhlps")
+def h_movhlps(ctx, ins):
+    dst, src = ins.operands
+    dr, sr = _xmm(dst), _xmm(src)
+    if dr is None or sr is None:
+        raise Reject("movhlps: xmm registers only")
+    return ["lift_xmm[%d][0] = lift_xmm[%d][1];" % (dr, sr)]
+
+
+@handler("movlhps")
+def h_movlhps(ctx, ins):
+    dst, src = ins.operands
+    dr, sr = _xmm(dst), _xmm(src)
+    if dr is None or sr is None:
+        raise Reject("movlhps: xmm registers only")
+    return ["lift_xmm[%d][1] = lift_xmm[%d][0];" % (dr, sr)]
+
+
+def _lane_op(ctx, ins, op, count, width, ctype):
+    """Emit dst[i] = dst[i] <op> src[i] for `count` lanes of `width` bytes."""
+    dst, src = ins.operands
+    if _xmm(dst) is None:
+        raise Reject("%s: memory destination" % op)
+    dr = _xmm(dst)
+    if src.type == X86_OP_MEM:
+        s = ea(src)
+        src_read = "rd%d(c, %s + %d)" % (width * 8, s, 0)
+    else:
+        sr = _xmm(src)
+        src_read = None
+    out = ["{"]
+    if src_read is not None:
+        out.append("uint64_t s0 = rd64(c, %s), s1 = rd64(c, %s + 8);" % (ea(src), ea(src)))
+        s0, s1 = "s0", "s1"
+    else:
+        s0, s1 = "lift_xmm[%d][0]" % sr, "lift_xmm[%d][1]" % sr
+    out.append("uint64_t d0 = lift_xmm[%d][0], d1 = lift_xmm[%d][1];" % (dr, dr))
+    # two 64-bit halves, each `8 // width` lanes
+    per = 8 // width
+    ts = {1: "uint8_t", 2: "uint16_t", 4: "uint32_t"}[width]
+    sym = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(op)
+    for half, (d, s) in enumerate((("d0", s0), ("d1", s1))):
+        for i in range(per):
+            if sym:
+                expr = "x.v[%d] %s y.v[%d]" % (i, sym, i)
+            elif op == "min":
+                expr = "x.v[%d] < y.v[%d] ? x.v[%d] : y.v[%d]" % (i, i, i, i)
+            elif op == "max":
+                expr = "x.v[%d] > y.v[%d] ? x.v[%d] : y.v[%d]" % (i, i, i, i)
+            else:
+                raise Reject("lane op %s" % op)
+            out.append("{ union { uint64_t u; %s v[%d]; } x, y; x.u = %s; y.u = %s; "
+                       "x.v[%d] = %s; lift_xmm[%d][%d] = x.u; }" %
+                       (ts, per, d, s, i, expr, dr, half))
+    out.append("}")
+    return out
+
+
+@handler("addps", "subps", "mulps", "divps", "minps", "maxps")
+def h_ps(ctx, ins):
+    return _lane_op(ctx, ins, ins.mnemonic[:-2], 4, 4, "float")
+
+
+@handler("addpd", "subpd", "mulpd", "divpd", "minpd", "maxpd")
+def h_pd(ctx, ins):
+    return _lane_op(ctx, ins, ins.mnemonic[:-2], 2, 8, "double")
+
+
+@handler("addss", "subss", "mulss", "divss", "minss", "maxss")
+def h_ss(ctx, ins):
+    dst, src = ins.operands
+    dr, sr = _xmm(dst), _xmm(src)
+    if dr is None:
+        raise Reject("ss: xmm destination required")
+    if sr is not None:
+        sx = "(float)lift_xmm[%d][0]" % sr
+    elif src.type == X86_OP_MEM:
+        sx = "(float)rd32(c, %s)" % ea(src)
+    else:
+        raise Reject("ss: bad source")
+    op = ins.mnemonic[:-2]
+    sym = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(op)
+    if sym:
+        expr = "x.f[0] %s y.f[0]" % sym
+    elif op == "min":
+        expr = "x.f[0] < y.f[0] ? x.f[0] : y.f[0]"
+    elif op == "max":
+        expr = "x.f[0] > y.f[0] ? x.f[0] : y.f[0]"
+    else:
+        raise Reject("scalar op %s" % op)
+    return ["{ union { uint64_t u; float f[2]; } x, y; x.u = lift_xmm[%d][0]; y.f[0] = %s; "
+            "x.f[0] = %s; lift_xmm[%d][0] = x.u; }" % (dr, sx, expr, dr)]
+
+
+@handler("andps", "andpd", "orps", "orpd", "andnps", "andnpd")
+def h_bit128(ctx, ins):
+    dst, src = ins.operands
+    dr, sr = _xmm(dst), _xmm(src)
+    if dr is None:
+        raise Reject("bitwise128: xmm destination required")
+    if sr is None:
+        if src.type != X86_OP_MEM:
+            raise Reject("bitwise128: bad source")
+        b = ea(src)
+        return ["lift_xmm[%d][0] = lift_xmm[%d][0] %s rd64(c, %s); "
+                "lift_xmm[%d][1] = lift_xmm[%d][1] %s rd64(c, %s + 8);" %
+                (dr, dr, {"andps": "&", "andpd": "&", "orps": "|", "orpd": "|",
+                          "andnps": "& ~", "andnpd": "& ~"}[ins.mnemonic], b,
+                 dr, dr, {"andps": "&", "andpd": "&", "orps": "|", "orpd": "|",
+                          "andnps": "& ~", "andnpd": "& ~"}[ins.mnemonic], b)]
+    return ["lift_xmm[%d][0] = lift_xmm[%d][0] %s lift_xmm[%d][0]; "
+            "lift_xmm[%d][1] = lift_xmm[%d][1] %s lift_xmm[%d][1];" %
+            (dr, dr, {"andps": "&", "andpd": "&", "orps": "|", "orpd": "|",
+                      "andnps": "& ~", "andnpd": "& ~"}[ins.mnemonic], sr,
+             dr, dr, {"andps": "&", "andpd": "&", "orps": "|", "orpd": "|",
+                      "andnps": "& ~", "andnpd": "& ~"}[ins.mnemonic], sr)]
+
+
+@handler("shufps", "shufpd")
+def h_shuf(ctx, ins):
+    dst, src, imm = ins.operands
+    dr, sr = _xmm(dst), _xmm(src)
+    if dr is None or sr is None:
+        raise Reject("shuf: xmm registers only")
+    if imm.type != X86_OP_IMM:
+        raise Reject("shuf: immediate required")
+    n = imm.imm & 0xff
+    if ins.mnemonic == "shufps":
+        lanes = [n & 3, (n >> 2) & 3, ((n >> 4) & 3) + 4, ((n >> 6) & 3) + 4]
+        return ["{ uint32_t a[4], b[4], r[4]; memcpy(a, &lift_xmm[%d][0], 16); "
+                "memcpy(b, &lift_xmm[%d][0], 16); "
+                "r[0] = a[%d]; r[1] = a[%d]; r[2] = b[%d]; r[3] = b[%d]; "
+                "memcpy(&lift_xmm[%d][0], r, 16); }" %
+                (dr, sr, lanes[0], lanes[1], lanes[2] - 4, lanes[3] - 4, dr)]
+    return ["{ uint32_t a[4], b[4], r[4]; memcpy(a, &lift_xmm[%d][0], 16); "
+            "memcpy(b, &lift_xmm[%d][0], 16); "
+            "r[0] = a[%d]; r[1] = a[%d]; r[2] = b[%d]; r[3] = b[%d]; "
+            "memcpy(&lift_xmm[%d][0], r, 16); }" %
+            (dr, sr, n & 1, n & 1, ((n >> 1) & 1), ((n >> 1) & 1), dr)]
+
+
+@handler("punpcklbw", "punpckldq", "punpckhdq")
+def h_punpck(ctx, ins):
+    dst, src = ins.operands
+    dr, sr = _xmm(dst), _xmm(src)
+    if dr is None or sr is None:
+        raise Reject("punpck: xmm registers only")
+    if ins.mnemonic == "punpcklbw":
+        return ["{ uint8_t a[16], b[16], r[16]; memcpy(a, &lift_xmm[%d][0], 16); "
+                "memcpy(b, &lift_xmm[%d][0], 16); "
+                "for (int i = 0; i < 8; i++) { r[2*i] = a[i]; r[2*i+1] = b[i]; } "
+                "memcpy(&lift_xmm[%d][0], r, 16); }" % (dr, sr, dr)]
+    off = 0 if ins.mnemonic == "punpckldq" else 8
+    return ["{ uint32_t a[4], b[4], r[4]; memcpy(a, &lift_xmm[%d][0], 16); "
+            "memcpy(b, &lift_xmm[%d][0], 16); r[0] = a[%d]; r[1] = b[%d]; "
+            "r[2] = a[%d]; r[3] = b[%d]; memcpy(&lift_xmm[%d][0], r, 16); }" %
+            (dr, sr, off // 4, off // 4, off // 4 + 1, off // 4 + 1, dr)]
+
+
+@handler("pand", "por", "pandn")
+def h_pand(ctx, ins):
+    dst, src = ins.operands
+    dr, sr = _xmm(dst), _xmm(src)
+    if dr is None or sr is None:
+        raise Reject("pand/por: xmm registers only")
+    op = {"pand": "&", "por": "|", "pandn": "& ~"}[ins.mnemonic]
+    return ["lift_xmm[%d][0] = lift_xmm[%d][0] %s lift_xmm[%d][0]; "
+            "lift_xmm[%d][1] = lift_xmm[%d][1] %s lift_xmm[%d][1];" %
+            (dr, dr, op, sr, dr, dr, op, sr)]
+
+
+@handler("pmullw")
+def h_pmullw(ctx, ins):
+    dst, src = ins.operands
+    dr, sr = _xmm(dst), _xmm(src)
+    if dr is None or sr is None:
+        raise Reject("pmullw: xmm registers only")
+    return ["{ uint16_t a[8], b[8]; memcpy(a, &lift_xmm[%d][0], 16); "
+            "memcpy(b, &lift_xmm[%d][0], 16); for (int i = 0; i < 8; i++) a[i] = (uint16_t)(a[i] * b[i]); "
+            "memcpy(&lift_xmm[%d][0], a, 16); }" % (dr, sr, dr)]
+
+
+# ---------------------------------------------------------------- 3DNow! (MMX registers)
+
+def _mm(op):
+    if op.type != X86_OP_REG:
+        return None
+    m = re.match(r"mm(\d+)$", _MD.reg_name(op.reg))
+    return int(m.group(1)) if m else None
+
+
+@handler("femms")
+def h_femms(ctx, ins):
+    return ["c->tag = 0xffu;"]
+
+
+@handler("pfmul", "pfadd", "pfsub")
+def h_pf(ctx, ins):
+    dst, src = ins.operands
+    dm, sm = _mm(dst), _mm(src)
+    if dm is None or sm is None:
+        raise Reject("pf*: mm registers only")
+    op = {"pfmul": "*", "pfadd": "+", "pfsub": "-"}[ins.mnemonic]
+    return ["{ union { uint64_t u; float f[2]; } a, b; a.u = c->mm[%d]; b.u = c->mm[%d]; "
+            "a.f[0] = a.f[0] %s b.f[0]; a.f[1] = a.f[1] %s b.f[1]; c->mm[%d] = a.u; "
+            "c->mmx_dirty |= 0x%xu; }" % (dm, sm, op, op, dm, 1 << dm)]
+
+
+@handler("pswapd")
+def h_pswapd(ctx, ins):
+    dst, src = ins.operands
+    dm, sm = _mm(dst), _mm(src)
+    if dm is None or sm is None:
+        raise Reject("pswapd: mm registers only")
+    return ["{ uint32_t x[2]; memcpy(x, &c->mm[%d], 8); uint32_t t = x[0]; x[0] = x[1]; x[1] = t; "
+            "memcpy(&c->mm[%d], x, 8); c->mmx_dirty |= 0x%xu; }" % (sm, dm, 1 << dm)]
