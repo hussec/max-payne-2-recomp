@@ -32,6 +32,24 @@ The hard constraints are the same as MP1's:
   every module before a build.
 - The target is arm64 macOS 13+, Metal for rendering, SDL3 for window/input/audio.
 
+## 1a. Status of this implementation
+
+- **Module map, hashes, check, census:** done. `mp2recomp check` verifies all 27 images;
+  `docs/census.md` is generated from the supported 1.01 install.
+- **Lifter:** the Max Payne 1 x86→C engine is vendored and adapted (MP2 bases, int3/ud2,
+  fdecstp/fincstp). `rlmfc.dll`: 1,370/1,400 real functions lifted; the one drop is data
+  decoded as code.
+- **Loader:** `host/mp2host` maps, relocates and links all 27 images at their assigned bases.
+  7,284 imports resolve; 905 become HLE stubs. `tests/test_loader.py` byte-compares every
+  mapped image, every relocation and every IAT slot against the PE files.
+- **HLE:** the Max Payne 1 host layer is ported; 403 of the 905 stubs have handlers, 12 are
+  served by the runtime, the rest are listed in `docs/hle-coverage.md`.
+- **Startup lift:** runtime + core + exe builds a 33,098-entry arm64 library in ~10 minutes.
+  The first run reached `msvcr71`'s CRT start-up and found one missed internal helper; that is
+  fixed by the CRT gap scan. The next run is the exe entry point with `--no-plugins`.
+- **Not yet done:** full plugin/driver/Bink lift, the D3D8 capture profile, the Bink movie
+  path, the startup-dialog bypass, and the `--dead-frames` exception pass.
+
 ## 2. What the Max Payne 2 binaries look like
 
 Measured from the supported Steam/GOG 1.01 install (see `tools/game-hashes.txt`):
