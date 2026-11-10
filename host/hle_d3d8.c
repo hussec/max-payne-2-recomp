@@ -680,6 +680,94 @@ H(UpdateTexture)
     return D3D_OK;
 }
 
+/* ---------------------------------------------------------------- DXT levels for the capture */
+
+/* A capture TEXTURE record carries plain levels -- width, height, pitch, size = pitch * height -- so a sink only
+ * ever converts rows of pixels.  DXT levels are 4x4 blocks, so the record is written expanded to BGRA8. */
+static void dxt_colour(const uint8_t *c, int allow_alpha, uint8_t px[16][4])
+{
+    uint32_t c0 = (uint32_t)c[0] | ((uint32_t)c[1] << 8), c1 = (uint32_t)c[2] | ((uint32_t)c[3] << 8);
+    uint32_t codes = (uint32_t)c[4] | ((uint32_t)c[5] << 8) | ((uint32_t)c[6] << 16) | ((uint32_t)c[7] << 24);
+    uint32_t rgb[4];
+    uint8_t a[4] = {255, 255, 255, 255};
+    rgb[0] = c0, rgb[1] = c1;
+    if (c0 > c1 || !allow_alpha) {                  /* four colours */
+        rgb[2] = ((2 * (c0 & 0x1f) + (c1 & 0x1f)) / 3) | (((2 * ((c0 >> 5) & 0x3f) + ((c1 >> 5) & 0x3f)) / 3) << 5) |
+                 (((2 * ((c0 >> 11) & 0x1f) + ((c1 >> 11) & 0x1f)) / 3) << 11);
+        rgb[3] = (((c0 & 0x1f) + 2 * (c1 & 0x1f)) / 3) | (((((c0 >> 5) & 0x3f) + 2 * ((c1 >> 5) & 0x3f)) / 3) << 5) |
+                 (((((c0 >> 11) & 0x1f) + 2 * ((c1 >> 11) & 0x1f)) / 3) << 11);
+    } else {                                        /* three colours, the fourth transparent */
+        rgb[2] = (((c0 & 0x1f) + (c1 & 0x1f)) / 2) | (((((c0 >> 5) & 0x3f) + ((c1 >> 5) & 0x3f)) / 2) << 5) |
+                 (((((c0 >> 11) & 0x1f) + ((c1 >> 11) & 0x1f)) / 2) << 11);
+        rgb[3] = 0, a[3] = 0;
+    }
+    for (int i = 0; i < 16; i++) {
+        uint32_t v = rgb[(codes >> (2 * i)) & 3], e = (codes >> (2 * i)) & 3;
+        uint8_t r5 = (uint8_t)((v >> 11) & 0x1f), g6 = (uint8_t)((v >> 5) & 0x3f), b5 = (uint8_t)(v & 0x1f);
+        px[i][2] = (uint8_t)((r5 * 255 + 15) / 31);          /* R */
+        px[i][1] = (uint8_t)((g6 * 255 + 31) / 63);          /* G */
+        px[i][0] = (uint8_t)((b5 * 255 + 15) / 31);          /* B */
+        px[i][3] = a[e];
+    }
+}
+
+static void dxt_alpha3(const uint8_t *b, uint8_t out[16])        /* DXT3's 4 bits per texel */
+{
+    for (int i = 0; i < 16; i++)
+        out[i] = (uint8_t)((((b[i / 2] >> (4 * (i & 1))) & 15) * 17));
+}
+
+static void dxt_alpha5(const uint8_t *b, uint8_t out[16])        /* DXT5's interpolated alpha */
+{
+    uint8_t a0 = b[0], a1 = b[1], v[8];
+    v[0] = a0, v[1] = a1;
+    if (a0 > a1)
+        for (int i = 0; i < 6; i++)
+            v[2 + i] = (uint8_t)(((6 - i) * a0 + (1 + i) * a1) / 7);
+    else {
+        for (int i = 0; i < 4; i++)
+            v[2 + i] = (uint8_t)(((4 - i) * a0 + (1 + i) * a1) / 5);
+        v[6] = 0, v[7] = 255;
+    }
+    uint64_t bits = 0;
+    for (int i = 0; i < 6; i++)
+        bits |= (uint64_t)b[2 + i] << (8 * i);
+    for (int i = 0; i < 16; i++)
+        out[i] = v[(bits >> (3 * i)) & 7];
+}
+
+/* Expand one level in place: returns the expanded degree size (w * 4 * h bytes). */
+static uint32_t dxt_expand(uint32_t fmt, const Level *lv, uint8_t *dst)
+{
+    uint32_t bw = (lv->w + 3) / 4, bh = (lv->h + 3) / 4, bb = block_bytes(fmt);
+    const uint8_t *src = gptr(lv->ptr);
+    uint8_t px[16][4], alpha[16];
+    int dxt1 = fmt == fourcc("DXT1");
+    memset(dst, 0, (size_t)lv->w * lv->h * 4);
+    for (uint32_t by = 0; by < bh; by++)
+        for (uint32_t bx = 0; bx < bw; bx++, src += bb) {
+            if (dxt1) {
+                dxt_colour(src, 1, px);
+            } else if (fmt == fourcc("DXT3")) {
+                dxt_alpha3(src, alpha);
+                dxt_colour(src + 8, 0, px);
+                for (int i = 0; i < 16; i++)
+                    px[i][3] = alpha[i];
+            } else {
+                dxt_alpha5(src, alpha);
+                dxt_colour(src + 8, 0, px);
+                for (int i = 0; i < 16; i++)
+                    px[i][3] = alpha[i];
+            }
+            for (int i = 0; i < 16; i++) {
+                uint32_t x = bx * 4 + (uint32_t)(i & 3), y = by * 4 + (uint32_t)(i >> 2);
+                if (x < lv->w && y < lv->h)
+                    memcpy(dst + ((size_t)y * lv->w + x) * 4, px[i], 4);
+            }
+        }
+    return lv->w * lv->h * 4;
+}
+
 /* ---------------------------------------------------------------- the capture (d3d8.py start_capture, the Recorder's
  * capture paths and d3dcap.Writer): the MPD3 records of what the game draws, to a sink (a file, or the renderer). C's
  * handlers submit their own records to the same sink (CAP_SINK) and decline a draw whose textures must be sent first. */
@@ -898,19 +986,26 @@ static void send_textures(void)
             continue;
         t->has_sent = 1, t->sent_ver = t->ver;
         host_fast_tex_sent(t->addr, t->ver, t->ver, 1);
+        /* a block-compressed texture is sent expanded to BGRA8 (see dxt_expand), so the record's levels are
+         * plain rows and every sink converts them the same way as an uncompressed texture's */
+        uint32_t blk = block_bytes(t->fmt), fmt = blk ? 21 : t->fmt;
         size_t len = 20;
         for (uint32_t k = 0; k < t->nlevels; k++)
-            len += 16 + t->chain[k].size;
+            len += 16 + (blk ? (size_t)t->chain[k].w * t->chain[k].h * 4 : t->chain[k].size);
         uint8_t *p = rbuf(len);
-        uint32_t hd[5] = {t->addr, t->fmt, t->w, t->h, t->nlevels};
+        uint32_t hd[5] = {t->addr, fmt, t->w, t->h, t->nlevels};
         memcpy(p, hd, 20);
         size_t o = 20;
         for (uint32_t k = 0; k < t->nlevels; k++) {
             Level *lv = &t->chain[k];
-            uint32_t lh[4] = {lv->w, lv->h, lv->pitch, lv->size};
+            uint32_t w = lv->w, h = lv->h, pitch = lv->pitch, size = lv->size;
+            if (blk) {
+                w = lv->w, h = lv->h, pitch = lv->w * 4, size = dxt_expand(t->fmt, lv, p + o + 16);
+            } else
+                memcpy(p + o + 16, gptr(lv->ptr), lv->size);
+            uint32_t lh[4] = {w, h, pitch, size};
             memcpy(p + o, lh, 16);
-            memcpy(p + o + 16, gptr(lv->ptr), lv->size);
-            o += 16 + lv->size;
+            o += 16 + size;
         }
         uint32_t crc = (uint32_t)crc32(0, p + 20, (uInt)(len - 20));
         if (t->has_crc && t->crc == crc)
