@@ -73,6 +73,8 @@ def main(argv):
     img = x86c.PEImage(dll)
     entries = [int(f["entry"], 16) for f in inv["functions"]]
     known = frozenset(entries)
+    # as lift/build.py does: the translator stops a block at a call to a function the inventory found never returns
+    x86c.NORETURN_TARGETS.update(int(f["entry"], 16) for f in inv["functions"] if f.get("noreturn"))
 
     full, errors = 0, 0
     unsup_insns = collections.Counter()         # mnemonic -> instructions

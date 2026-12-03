@@ -955,20 +955,6 @@ def analyze(img, entry, known, queried=None):
     return rec, sorted(new_entries)
 
 
-def _funcinfo_tries(img, stub):
-    """The number of try blocks of the C++ EH FuncInfo that the frame-handler stub at `stub` passes to
-    __CxxFrameHandler (`mov eax, offset FuncInfo; jmp ...`), or None when stub is not such a stub."""
-    b = img.read(stub, 5)
-    if not b or len(b) < 5 or b[0] != 0xB8:
-        return None
-    info = struct.unpack_from("<I", b, 1)[0]
-    head = img.read(info, 16)
-    if not head or len(head) < 16:
-        return None
-    magic, _, _, tries = struct.unpack("<IIII", head)
-    return tries if magic in EH_MAGICS else None
-
-
 def _funcinfo(img, va):
     """(maxState, pUnwindMap, nTryBlocks, pTryBlockMap) of the C++ EH FuncInfo at va, or None when va does not
     hold one (the magic number, and counts that are small enough to be counts)."""
@@ -981,13 +967,10 @@ def _funcinfo(img, va):
     return max_state, p_unwind, n_try, p_try
 
 
-def _stub_funcinfo(img, rec):
-    """The FuncInfo address a frame-handler stub passes on (`mov eax, offset FuncInfo; jmp __CxxFrameHandler`,
-    after a cookie check when the function has one), or None when rec is not such a stub."""
-    if rec["size"] > 64 or not rec["blocks"]:
-        return None
-    lo = rec["blocks"][0]["start"]
-    code = img.read(lo, rec["blocks"][0]["end"] - lo) or b""
+def _stub_funcinfo_at(img, stub, limit=64):
+    """The FuncInfo address the frame-handler stub at `stub` passes on (`mov eax, offset FuncInfo; jmp
+    __CxxFrameHandler`, after a cookie check when the function has one), or None when it is not such a stub."""
+    code = img.read(stub, limit) or b""
     at = code.find(b"\xb8")
     while 0 <= at <= len(code) - 5:
         info = struct.unpack_from("<I", code, at + 1)[0]
@@ -995,6 +978,21 @@ def _stub_funcinfo(img, rec):
             return info
         at = code.find(b"\xb8", at + 1)
     return None
+
+
+def _stub_funcinfo(img, rec):
+    """_stub_funcinfo_at for a function record: its first block is the stub."""
+    if rec["size"] > 64 or not rec["blocks"]:
+        return None
+    lo = rec["blocks"][0]["start"]
+    return _stub_funcinfo_at(img, lo, rec["blocks"][0]["end"] - lo)
+
+
+def _funcinfo_tries(img, stub):
+    """The number of try blocks of the FuncInfo behind the frame-handler stub at `stub`, or None when stub
+    is not such a stub."""
+    info = _stub_funcinfo_at(img, stub)
+    return None if info is None else _funcinfo(img, info)[2]
 
 
 def eh_funclets(img, recs):
@@ -1027,19 +1025,39 @@ def eh_funclets(img, recs):
     return {va for va in out if img.is_code(va)}
 
 
-def _may_catch(img, rec):
+def _seh_handlers(img):
+    """The addresses that stand for _except_handler3 and its kin in this image: the import thunks, and the
+    image's own exports of that name (MSVCRT itself)."""
+    out = getattr(img, "_seh_handler_vas", None)
+    if out is None:
+        out = {va for va, n in img.thunks.items() if "_except_handler" in n}
+        if hasattr(img, "export_entries"):
+            out |= {va for _, n, va in img.export_entries() if "_except_handler" in n}
+        img._seh_handler_vas = out
+    return out
+
+
+def _names_seh(img, rec):
+    """True if rec calls, jumps to or takes the address of _except_handler*: it sets up a structured
+    exception frame, its own or (a prologue helper such as __SEH_prolog) its caller's."""
+    return any("_except_handler" in n for n in rec["imports_called"]) \
+        or not _seh_handlers(img).isdisjoint(rec["_imms"])
+
+
+def _may_catch(img, rec, recs=None):
     """True if the function may resume after an exception thrown inside it: a C++ try block (its FuncInfo
-    has a try map) or a structured __try (_except_handler*).  Such a function can return although no path
-    from its entry reaches a `ret`: the catch funclet gives the continuation.  A function that sets up an
-    exception frame this scan cannot read counts as catching."""
-    if any("_except_handler" in n for n in rec["imports_called"]):
+    has a try map) or a structured __try (_except_handler*, set up by the function or, with recs, by a
+    prologue helper it calls).  Such a function can return although no path from its entry reaches a `ret`:
+    the catch funclet or the __except block gives the continuation.  A function that sets up an exception
+    frame this scan cannot read counts as catching."""
+    if _names_seh(img, rec):
+        return True
+    if recs is not None and any(t in recs and _names_seh(img, recs[t]) for t in rec["calls"]):
         return True
     seen = False
     for va in rec["_imms"]:
         tries = _funcinfo_tries(img, va)
         if tries is None:
-            if "_except_handler" in (img.thunks.get(va) or ""):
-                return True
             continue
         seen = True
         if tries:
@@ -1050,7 +1068,7 @@ def _may_catch(img, rec):
 def infer_noreturn(img, recs):
     """The entries of recs that never return, beyond those in img.noreturn: every path from the entry ends in
     a call that does not return (a no-return import, or a function already in img.noreturn), an int3/ud2/hlt
-    or a tail jump to such a function, and at least one of them is such a call.  It is deliberately
+    or a tail jump to such a function, and at least one of them is such a call or jump.  It is deliberately
     one-sided: anything not proven (an indirect jump, an undecodable byte, an exception frame with a catch)
     counts as returning, because a function wrongly taken as no-return would cut off its callers' code."""
     out = set()
@@ -1060,7 +1078,7 @@ def infer_noreturn(img, recs):
         tails = [t for t in r["tail_calls"] if t not in img.thunks]       # thunks: judged by name in analyze
         if any(t not in img.noreturn for t in tails) or not (r["_noret"] or tails):
             continue
-        if _may_catch(img, r):
+        if _may_catch(img, r, recs):
             continue
         out.add(e)
     return out

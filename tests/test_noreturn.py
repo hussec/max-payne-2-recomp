@@ -24,7 +24,7 @@ except ImportError:                      # pragma: no cover  (no capstone/pefile
     functions = None
 
 CODE, DATA, IAT = 0x00401000, 0x00402000, 0x00403000
-THROW, EXIT, PRINTF = IAT, IAT + 4, IAT + 8
+THROW, EXIT, PRINTF, EH3 = IAT, IAT + 4, IAT + 8, IAT + 12
 
 
 class Asm:
@@ -102,7 +102,7 @@ class FakeImage:
     def __init__(self, code, data=b""):
         self.code, self.data = code + b"\xcc" * 32, data
         self.iat = {THROW: "MSVCR71.dll!_CxxThrowException", EXIT: "MSVCR71.dll!exit",
-                    PRINTF: "MSVCR71.dll!printf"}
+                    PRINTF: "MSVCR71.dll!printf", EH3: "MSVCR71.dll!_except_handler3"}
         self.thunks, self.delay_stubs = {}, {}
         self.noreturn = set()
         self.base = CODE
@@ -137,6 +137,7 @@ def program():
     a = Asm(CODE)
     a.label("throw_thunk").jmp_mem(THROW).align()
     a.label("printf_thunk").jmp_mem(PRINTF).align()
+    a.label("eh3_thunk").jmp_mem(EH3).align()
     # leaf: builds an exception and throws it
     a.label("leaf").raw("6a00").raw("6a00").call("throw_thunk").int3().align()
     # wrapper: only calls leaf
@@ -169,6 +170,10 @@ def program():
     a.label("cleaner").raw("6aff").push("clean_stub").raw("64a100000000").raw("50")
     a.raw("64892500000000").call("leaf").int3().align()
     a.label("clean_stub").raw("b8").dd(DATA + 0x20).jmp("throw_thunk").align()
+    # seh_prolog: installs the caller's __try frame (MSVC's __SEH_prolog): push handler; ...; ret
+    a.label("seh_prolog").push("eh3_thunk").raw("64a100000000").raw("50").raw("64892500000000").ret().align()
+    # excepter: `__try { leaf(); } __except (...) {}` through that helper: the __except block resumes it
+    a.label("excepter").raw("6a08").push(DATA + 0x40).call("seh_prolog").call("leaf").int3().align()
     # trap: only a breakpoint (no call that does not return): not classified
     a.label("trap").int3().align()
     data = struct.pack("<IIII", 0x19930520, 2, 0, 1).ljust(0x20, b"\0") + \
@@ -177,7 +182,7 @@ def program():
 
 
 NAMES = ("leaf", "wrapper", "tail", "exits", "maybe", "returns", "tail_ret", "sw", "caller", "catcher",
-         "cleaner", "trap")
+         "cleaner", "seh_prolog", "excepter", "trap")
 
 
 @unittest.skipUnless(functions, "needs capstone and pefile")
@@ -186,7 +191,8 @@ class NoreturnTests(unittest.TestCase):
         self.code, self.data, self.L = program()
         self.img = FakeImage(self.code, self.data)
         self.img.thunks = {self.L["throw_thunk"]: self.img.iat[THROW],
-                           self.L["printf_thunk"]: self.img.iat[PRINTF]}
+                           self.L["printf_thunk"]: self.img.iat[PRINTF],
+                           self.L["eh3_thunk"]: self.img.iat[EH3]}
         self.known = {self.L[n] for n in NAMES}
 
     def _recs(self, infer=True):
@@ -205,6 +211,15 @@ class NoreturnTests(unittest.TestCase):
         self.assertNotIn(self.L["catcher"], self.img.noreturn)
         self.assertTrue(functions._may_catch(self.img, recs[self.L["catcher"]]))
         self.assertFalse(functions._may_catch(self.img, recs[self.L["cleaner"]]))
+
+    def test_a_frame_from_a_prologue_helper_counts(self):
+        """excepter shows no exception frame of its own: __SEH_prolog-style code installs it."""
+        recs = self._recs()
+        excepter = recs[self.L["excepter"]]
+        self.assertFalse(excepter["has_seh"])
+        self.assertFalse(functions._may_catch(self.img, excepter))
+        self.assertTrue(functions._may_catch(self.img, excepter, recs))
+        self.assertNotIn(self.L["excepter"], self.img.noreturn)
 
     def test_walks_stop_at_a_noreturn_call(self):
         """Without the inference the walk runs into the bytes behind the call; with it, it stops there."""
