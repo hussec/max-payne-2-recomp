@@ -30,7 +30,7 @@ files or generated C.
 | Startup dialog | bypassed: the host seeds the saved video settings the game checks for |
 | First frames | the game runs its frame loop and exits cleanly (`--frames 3`); a captured frame replays as the main menu. Drawing a level is the current frontier |
 | C++ exceptions (`throw`/`catch`) | runtime dispatcher, continuation scan and `lift --dead-frames` are in place; not yet run end to end (see [exceptions](docs/exceptions.md)) |
-| Launcher / `.app` packaging | planned (`make-app.sh` is not yet wired to the full lift) |
+| Launcher / `.app` packaging | scripts exist (`make-app.sh`, `tools/package_app.sh`, `play.sh`); not yet proven end to end on the full lift |
 
 ## Quick start
 
@@ -62,7 +62,7 @@ MAXPAYNE2_DATA=/tmp/mp2-data ./build/mp2host "$MP2_GAME_DIR" \
     --lib build-lift/liblifted_game.dylib --dump-images /tmp/mp2-images
 ```
 
-`make-app.sh` (not yet wired to the full lift) will produce `dist/Max Payne 2.app`.
+`make-app.sh` runs these steps and assembles `dist/Max Payne 2.app`; treat it as untested until the game is playable.
 
 The tests that need no game files run anywhere with clang and capstone, including Linux:
 

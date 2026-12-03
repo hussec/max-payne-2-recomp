@@ -48,7 +48,7 @@ lifter/runtime/host was vendored into `lift/` and `host/` under MIT (see `NOTICE
   and DXT textures, plays the Bink intro movie, draws, and runs the frame function `0x4028a0`
   in a loop; `--frames 3` exits cleanly through `ExitInstance` with no fault.  See
   `docs/bring-up.md`.
-- **Tests:** 32 tests, `python -m unittest discover -s tests -v`. 25 need no game files (they
+- **Tests:** 33 tests, `python -m unittest discover -s tests -v`. 26 need no game files (they
   ran on Linux x86-64 on 2026-12-03); the 7 that need `MP2_GAME_DIR` and the host were last
   run on the Mac before that session's changes and must be run again there.
 - **Packaging** scripts exist (`make-app.sh`, `tools/package_app.sh`, `play.sh`), but the full
