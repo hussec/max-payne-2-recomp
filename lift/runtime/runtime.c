@@ -10,6 +10,7 @@
 #include "runtime.h"
 
 uint64_t lift_xmm[16][2];
+uint32_t lift_mxcsr = 0x1f80u;      /* simd.h: round to nearest, every exception masked */
 
 static void (*lift_find(uint32_t target))(CPU *)
 {

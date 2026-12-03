@@ -15,5 +15,8 @@
 #if __has_include("misc.h")
 #include "misc.h"
 #endif
+#if __has_include("simd.h")
+#include "simd.h"
+#endif
 
 #endif

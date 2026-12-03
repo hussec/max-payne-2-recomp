@@ -770,6 +770,10 @@ _ALU_KILL = {"add", "sub", "cmp", "test", "and", "or", "xor", "neg", "xadd", "cm
              "mul", "imul"}
 _SHIFTS = {"shl", "sal", "shr", "sar", "shld", "shrd", "rol", "ror", "rcl", "rcr"}
 _X87_CMP = {"fcomi", "fcomip", "fucomi", "fucomip", "fcompi", "fucompi"}     # capstone spells some compi
+# Filled by the instruction families (lift/ops_sse.py): mnemonics that neither read nor write the six flags, and
+# mnemonics that write all six without reading any.
+FLAG_NEUTRAL = set()
+FLAG_SETTERS = set()
 _UNKNOWN = (F_ALL, 0)                                                        # reads all, kills none
 
 
@@ -808,8 +812,10 @@ def flag_effect(ins):
         return _cond_reads(_JCC["j" + m[3:]]), 0
     if m.startswith("cmov") and "j" + m[4:] in _JCC:
         return _cond_reads(_JCC["j" + m[4:]]), 0
-    if m in _NO_FLAGS:
+    if m in _NO_FLAGS or m in FLAG_NEUTRAL:
         return 0, 0
+    if m in FLAG_SETTERS:
+        return 0, F_ALL
     if m in _ALU_KILL:
         return 0, F_ALL
     if m in ("adc", "sbb"):
@@ -837,6 +843,8 @@ def flag_effect(ins):
     parts = m.split()                                                # "rep movsb", "repe cmpsb"
     kind = parts[-1][:4]
     if len(parts) <= 2 and kind in ("movs", "stos", "lods", "cmps", "scas"):
+        if any(op.type == X86_OP_REG for op in ins.operands):
+            return 0, 0                                              # SSE2 movsd/cmpsd on xmm: no flags
         if kind in ("cmps", "scas"):
             # without a prefix the helper sets all six (flags_sub); with a repeat it reads ZF per element
             return (0, F_ALL) if len(parts) == 1 else (F_ALL, 0)

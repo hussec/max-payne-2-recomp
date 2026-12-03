@@ -1,4 +1,4 @@
-"""Odd instructions (M5): cpuid, rdtsc, pushad/popad, pushfd/popfd, MMX movq/emms, int, orps.
+"""Odd instructions (M5): cpuid, rdtsc, pushad/popad, pushfd/popfd, xlatb, loop, int.
 
 Handled here:
   cpuid          -> lift_cpuid(c)           (runtime, lift/runtime/misc.c, same table as Unicorn)
@@ -13,15 +13,12 @@ Handled here:
                     default: IF clear, nothing else set until popfd).
   popfd          -> the flag bytes from the popped value, the other kept bits into lift_eflags_sys (E5: Unicorn
                     keeps ID, which is how rlmfc's determineProcessorCaps detects cpuid; the native host runs it).
-  orps x, x      -> nothing (the same register on both sides changes nothing: determineProcessorCaps' SSE probe).
-Rejected (emulator-only): int, other orps forms (an SSE op with no xmm state in CPU), and the xmm forms
-of movq.
+  loop/loope/loopne, int3/ud2 (a guest breakpoint).
+Rejected: int.
 
-MMX (CPU.mm, see lift/runtime/cpu.h): movq mm,m64 / movq m64,mm / movq mm,mm and emms. movd is not
-handled: nothing the M5 targets (R_Memory::set/copy) uses it.
+MMX, SSE and 3DNow! (movq and emms included) are lift/ops_sse.py's.
 """
-import x86c
-from x86c import Reject, X86_OP_IMM, X86_OP_MEM, X86_OP_REG, _jump_stmt, _ops, _opsize, ea, handler
+from x86c import Reject, X86_OP_IMM, _jump_stmt, _ops, handler
 
 
 @handler("cpuid")
@@ -105,49 +102,6 @@ def h_popfd(ctx, ins):
             "    c->cf = f & 1u; c->pf = (f >> 2) & 1u; c->af = (f >> 4) & 1u; c->zf = (f >> 6) & 1u;",
             "    c->sf = (f >> 7) & 1u; c->df = (f >> 10) & 1u; c->of = (f >> 11) & 1u;",
             "    lift_eflags_sys = f & LIFT_EFLAGS_SYS; }"]
-
-
-MMX_TOUCH = "c->top = 0; c->tag = 0;"       # every MMX instruction: TOP = 0, all tags valid (as hardware)
-
-
-def _mm_index(op):
-    """The MMX register number of an operand, or None when it is not an mm register."""
-    if op.type == X86_OP_REG:
-        name = x86c._MD.reg_name(op.reg)
-        if name and name.startswith("mm") and name[2:].isdigit() and int(name[2:]) < 8:
-            return int(name[2:])
-    return None
-
-
-@handler("movq")
-def h_movq(ctx, ins):
-    """movq mm, m64 / movq m64, mm / movq mm, mm. The 8-byte memory operand is a plain rd64/wr64.
-    xmm forms are rejected (no xmm state in CPU)."""
-    dst, src = _ops(ins, 2)
-    dm, sm = _mm_index(dst), _mm_index(src)
-    if dm is not None and sm is not None:
-        return ["c->mm[%d] = c->mm[%d];" % (dm, sm), "c->mmx_dirty |= 0x%xu;" % (1 << dm), MMX_TOUCH]
-    if dm is not None and src.type == X86_OP_MEM:
-        x86c._check_size(_opsize(src), 8)
-        return ["c->mm[%d] = rd64(c, %s);" % (dm, ea(src)), "c->mmx_dirty |= 0x%xu;" % (1 << dm), MMX_TOUCH]
-    if sm is not None and dst.type == X86_OP_MEM:
-        x86c._check_size(_opsize(dst), 8)
-        return ["wr64(c, %s, c->mm[%d]);" % (ea(dst), sm), MMX_TOUCH]
-    raise Reject("movq: only mm/m64 and mm/mm forms (xmm is emulator-only)")
-
-
-@handler("emms")
-def h_emms(ctx, ins):
-    _ops(ins, 0)
-    return ["c->tag = 0xffu;"]         # all registers empty; mm[] keeps its values, as on the hardware
-
-
-@handler("orps")
-def h_orps(ctx, ins):
-    dst, src = _ops(ins, 2)
-    if dst.type == X86_OP_REG and src.type == X86_OP_REG and dst.reg == src.reg:
-        return ["/* orps x, x: no visible change */"]
-    raise Reject("orps: SSE register, CPU has no xmm registers (emulator-only)")
 
 
 @handler("int")
