@@ -125,6 +125,14 @@ def setjmp_users(inv_path):
             if any(i.split("!", 1)[-1] in SETJMP for i in f.get("imports_called", []))}
 
 
+def noreturn_entries(inv_path):
+    """The functions an inventory marks as never returning (functions.infer_noreturn).  An inventory from before
+    that pass has none; the hand-written functions.NORETURN_TARGETS still covers the driver's."""
+    with open(inv_path) as fh:
+        inv = json.load(fh)
+    return {int(f["entry"], 16) for f in inv["functions"] if f.get("noreturn")}
+
+
 def entries_for(modules, spec):
     """modules: [(name, image, inventory path)]. spec: real, all, or a hex list. Returns {name: sorted entries}.
     real and all read each module's own inventory. A hex list is split by address: each VA goes to the one module
@@ -576,6 +584,8 @@ def main(argv):
         inv = _path(a.inventory or os.path.join("lift-out", stem + "_functions.json"))
         image = x86c.PEImage(dll)
         entries = entries_for([(os.path.basename(dll), image, inv)], a.entries)[os.path.basename(dll)]
+        if os.path.exists(inv):
+            x86c.NORETURN_TARGETS.update(noreturn_entries(inv))
         if os.path.exists(inv) and not a.dead_frames:
             keep |= setjmp_users(inv)
         entries = sorted(set(entries) - keep)
@@ -596,6 +606,9 @@ def main(argv):
     for _, _, inv in modules:
         if os.path.exists(inv) and a.keep_setjmp:
             keep |= setjmp_users(inv)
+        if os.path.exists(inv):
+            # block discovery stops at a call to one of these: what follows is not this function's code
+            x86c.NORETURN_TARGETS.update(noreturn_entries(inv))
     out = _path(a.out or os.path.join("lift-out", "lifted"))
     lib = _path(a.lib or os.path.join("build-lift", "liblifted.dylib"))
     s = build_modules([(name, image, per[name]) for name, image, _ in modules], out, lib,

@@ -2,10 +2,14 @@
 """Function inventory for one x86-32 PE module (M5 lifter spike).
 
 Usage: functions.py <module.dll> [--base HEX] [-o lift-out/<module>_functions.json] [--no-gap]
+                    [--no-noreturn]
 
 --no-gap: skip the gap scan (unreferenced code discovery).  The runtime DLLs are large and
 almost entirely reachable from their thousands of exports; this keeps their inventory to a
 few seconds instead of tens of minutes.  Game modules use the full scan.
+
+--no-noreturn: do not infer the functions that never return (infer_noreturn); only calls to the
+no-return imports and to the NORETURN_TARGETS seeds end a walk, as before.
 
 --base maps the image at that base (default: the emulator's load base, see modbases.py).
 Seeds function entries from exports, the PE entry point, RTTI vtable slots (same
@@ -35,6 +39,12 @@ NORETURN = {"_CxxThrowException", "exit", "_exit", "abort", "ExitProcess", "Rais
 # Guest functions that never return although no import says so: MSVC static-initializer/throw helpers
 # whose body ends in a call to _CxxThrowException followed by int3 padding.  Code after a direct call
 # to one is data (usually a jump table), so the linear walk must stop there.
+#
+# The inventory now finds these itself (infer_noreturn: a function none of whose paths reaches a return,
+# and whose paths end in calls that do not return) and records them as "noreturn" in its JSON;
+# lift/build.py adds them to this set, which is what x86c's block discovery consults.  The addresses
+# below were found by hand before that and stay as seeds, so an inventory written by an older
+# functions.py still lifts the driver correctly.
 NORETURN_TARGETS = {
     # e2_d3d8_driver_mfc's static-initializer/error helpers: each ends in `call <_CxxThrowException
     # thunk>; pop; int3` and never returns, so the jump table that follows it is data.  Found by
@@ -49,6 +59,8 @@ ODD_MNEMONICS = {"cpuid", "rdtsc", "pushal", "pushad", "popal", "popad", "pushfd
                  "pushf", "popf", "emms", "movq", "movd", "int", "in", "out", "cli", "sti",
                  "bound", "into"}
 MAX_RUN = 4000  # safety bound on instructions walked per function
+RETURNS = {"ret", "retf", "retn", "iret", "iretd"}
+EH_MAGICS = (0x19930520, 0x19930521, 0x19930522)   # MSVC FuncInfo.magicNumber (7.1 writes the first)
 # Instructions walked back from a switch's `jmp [R*4+T]` to find its `cmp R, N; ja`. MSVC puts
 # x87-only code between them (grphmfc 0x10001fb0: ~20 instructions with no integer flag writer).
 SWITCH_WINDOW = 40
@@ -104,7 +116,8 @@ def load(path, base=None):
     pe = pefile.PE(path)
     preferred = pe.OPTIONAL_HEADER.ImageBase
     base = target_base(path, preferred, base)
-    buf = bytearray(open(path, "rb").read())
+    with open(path, "rb") as fh:
+        buf = bytearray(fh.read())
     if base != preferred:
         for rva, val in highlow_fixups(pe, base - preferred):
             off = pe.get_offset_from_rva(rva)
@@ -161,10 +174,14 @@ class Image:
         self.pe, self.data, self.base, self.secs = load(path, base)
         # Unrelocated file bytes: gap_scan's byte tests read these so that its answer does not
         # depend on the load base (relocation rewrites the pointer dwords it looks at).
-        self.file_data = open(path, "rb").read()
+        with open(path, "rb") as fh:
+            self.file_data = fh.read()
         self.iat = import_names(self.pe, self.base)
         self.iat.update(delay_imports(self.pe, self.base)[0])
         self.thunks = self._find_thunks()  # VA of `jmp [iat]` stub -> 'DLL!name'
+        # Functions of this image that never return (analyze stops a walk at a call to one): the
+        # hand-written seeds, then what infer_noreturn finds.
+        self.noreturn = {va for va in NORETURN_TARGETS if self.is_code(va)}
 
     def sec(self, va):
         for s in self.secs:
@@ -752,7 +769,9 @@ def analyze(img, entry, known, queried=None):
     calls, tails, ind_calls, imports, unresolved = set(), set(), set(), set(), set()
     new_entries = set()
     jtables = []
-    noret = set()       # addresses of calls into no-return imports
+    noret = set()       # addresses of calls that do not return (imports, and img.noreturn functions)
+    noreturn = getattr(img, "noreturn", ())
+    may_return = False  # a return, or a way out whose target may return, is reachable
     todo = [entry]
 
     while True:
@@ -762,6 +781,7 @@ def analyze(img, entry, known, queried=None):
             while a not in insns:
                 steps += 1
                 if steps > MAX_RUN:
+                    may_return = True          # not walked to its end: unknown
                     break
                 raw = img.read(a, 16)
                 ins = next(md.disasm(raw, a), None) if raw else None
@@ -773,6 +793,8 @@ def analyze(img, entry, known, queried=None):
                 nxt = a + ins.size
                 ops = ins.operands
                 if m in TERMINATORS:
+                    if m in RETURNS:
+                        may_return = True
                     break
                 if m == "call":
                     op = ops[0]
@@ -784,7 +806,7 @@ def analyze(img, entry, known, queried=None):
                             imports.add(name)
                         if img.is_code(t):
                             new_entries.add(t)
-                        if name and name.split("!", 1)[1] in NORETURN:
+                        if (name and name.split("!", 1)[1] in NORETURN) or t in noreturn:
                             noret.add(a)
                             break
                     elif op.type == X86_OP_MEM and op.mem.base == 0 and op.mem.index == 0 \
@@ -807,6 +829,12 @@ def analyze(img, entry, known, queried=None):
                             tails.add(t)
                             if name:
                                 imports.add(name)
+                                if name.split("!", 1)[1] not in NORETURN:
+                                    may_return = True
+                                else:
+                                    noret.add(a)
+                            elif not img.is_code(t):
+                                may_return = True      # out of the image: unknown
                             if img.is_code(t):
                                 new_entries.add(t)
                         else:
@@ -816,6 +844,10 @@ def analyze(img, entry, known, queried=None):
                     if op.type == X86_OP_MEM and op.mem.base == 0 and op.mem.index == 0 \
                             and op.mem.disp in img.iat:
                         imports.add(img.iat[op.mem.disp])
+                        if img.iat[op.mem.disp].split("!", 1)[1] not in NORETURN:
+                            may_return = True
+                        else:
+                            noret.add(a)
                         break
                     if op.type == X86_OP_MEM and op.mem.base == 0 and op.mem.index != 0 \
                             and op.mem.scale == 4:
@@ -915,12 +947,85 @@ def analyze(img, entry, known, queried=None):
         "_hist": hist,
         "_overlap": overlap,
         "_imms": imms,
+        # for infer_noreturn: whether this function's own instructions can return (tail jumps to other
+        # functions are judged there), and its calls that do not
+        "_may_return": may_return or bool(unresolved) or bool(bad),
+        "_noret": sorted(noret),
     }
     return rec, sorted(new_entries)
 
 
-def inventory(path, base=None, gap=True):
+def _funcinfo_tries(img, stub):
+    """The number of try blocks of the C++ EH FuncInfo that the frame-handler stub at `stub` passes to
+    __CxxFrameHandler (`mov eax, offset FuncInfo; jmp ...`), or None when stub is not such a stub."""
+    b = img.read(stub, 5)
+    if not b or len(b) < 5 or b[0] != 0xB8:
+        return None
+    info = struct.unpack_from("<I", b, 1)[0]
+    head = img.read(info, 16)
+    if not head or len(head) < 16:
+        return None
+    magic, _, _, tries = struct.unpack("<IIII", head)
+    return tries if magic in EH_MAGICS else None
+
+
+def _may_catch(img, rec):
+    """True if the function may resume after an exception thrown inside it: a C++ try block (its FuncInfo
+    has a try map) or a structured __try (_except_handler*).  Such a function can return although no path
+    from its entry reaches a `ret`: the catch funclet gives the continuation.  A function that sets up an
+    exception frame this scan cannot read counts as catching."""
+    if any("_except_handler" in n for n in rec["imports_called"]):
+        return True
+    seen = False
+    for va in rec["_imms"]:
+        tries = _funcinfo_tries(img, va)
+        if tries is None:
+            if "_except_handler" in (img.thunks.get(va) or ""):
+                return True
+            continue
+        seen = True
+        if tries:
+            return True
+    return rec["has_seh"] and not seen
+
+
+def infer_noreturn(img, recs):
+    """The entries of recs that never return, beyond those in img.noreturn: every path from the entry ends in
+    a call that does not return (a no-return import, or a function already in img.noreturn), an int3/ud2/hlt
+    or a tail jump to such a function, and at least one of them is such a call.  It is deliberately
+    one-sided: anything not proven (an indirect jump, an undecodable byte, an exception frame with a catch)
+    counts as returning, because a function wrongly taken as no-return would cut off its callers' code."""
+    out = set()
+    for e, r in recs.items():
+        if e in img.noreturn or r["_may_return"] or r["_overlap"] or is_junk(r):
+            continue
+        tails = [t for t in r["tail_calls"] if t not in img.thunks]       # thunks: judged by name in analyze
+        if any(t not in img.noreturn for t in tails) or not (r["_noret"] or tails):
+            continue
+        if _may_catch(img, r):
+            continue
+        out.add(e)
+    return out
+
+
+def fixed_point_noreturn(img, known, cache):
+    """fixed_point, repeated while infer_noreturn finds more functions: each batch is added to img.noreturn
+    and the cached analyses of its callers are dropped, so they are walked again and stop at those calls
+    (the bytes behind such a call are often a jump table, which the first walk decoded as code)."""
+    while True:
+        recs = fixed_point(img, known, cache)
+        new = infer_noreturn(img, recs)
+        if not new:
+            return recs
+        img.noreturn |= new
+        for e in [e for e, hit in cache.items()
+                  if hit[0] is not None and (new.intersection(hit[0]["calls"]) or new.intersection(hit[0]["tail_calls"]))]:
+            del cache[e]
+
+
+def inventory(path, base=None, gap=True, noreturn=True):
     img = Image(path, base)
+    converge = fixed_point_noreturn if noreturn else fixed_point
     exports = img.export_entries()
     slots = rtti_vtable_slots(img)
     entry_va = img.base + img.pe.OPTIONAL_HEADER.AddressOfEntryPoint
@@ -945,7 +1050,7 @@ def inventory(path, base=None, gap=True):
     cache = {}  # analyze_cached results, shared by every round
     for _ in range(MAX_ROUNDS):
         known = seeds | at_all | gap_found
-        recs = fixed_point(img, known, cache)
+        recs = converge(img, known, cache)
         if has_base_relocs(img.pe):
             new_at = address_taken_entries(img, recs)
         else:
@@ -970,6 +1075,8 @@ def inventory(path, base=None, gap=True):
         r["names"] = sorted(labels.get(e, []))
         r["gap_scan"] = e in gap_found
         r["address_taken"] = e in at_all
+        if e in img.noreturn:
+            r["noreturn"] = True
         functions.append(r)
     return img, exports, functions, slots, entry_va
 
@@ -1295,8 +1402,8 @@ def build_output(img, exports, functions, slots, entry_va):
     out_funcs = []
     for f in functions:
         hist.update(f.pop("_hist"))
-        f.pop("_overlap")
-        f.pop("_imms")
+        for key in ("_overlap", "_imms", "_may_return", "_noret"):
+            f.pop(key)
         g = dict(f)
         g["entry"] = "0x%x" % f["entry"]
         g["blocks"] = [{"start": "0x%x" % b["start"], "end": "0x%x" % b["end"]}
@@ -1318,6 +1425,7 @@ def build_output(img, exports, functions, slots, entry_va):
         "export_count": len(exports),
         "exports_that_are_function_entries": sum(1 for _, _, va in exports if va in fentries),
         "address_taken_count": sum(1 for f in functions if f["address_taken"]),
+        "noreturn_count": sum(1 for f in functions if f.get("noreturn")),
         "vtable_slot_count": len(slots),
         "entry_point": "0x%x" % entry_va,
     }
@@ -1336,7 +1444,8 @@ def main():
     out = "lift-out/%s_functions.json" % stem
     if "-o" in args:
         out = args[args.index("-o") + 1]
-    img, exports, functions, slots, entry_va = inventory(path, base, gap="--no-gap" not in args)
+    img, exports, functions, slots, entry_va = inventory(path, base, gap="--no-gap" not in args,
+                                                         noreturn="--no-noreturn" not in args)
     result = build_output(img, exports, functions, slots, entry_va)
     d = os.path.dirname(out)
     if d:
@@ -1350,6 +1459,7 @@ def main():
            s["jump_table_count"]))
     print("  exports: %d (function entries: %d)   vtable slots: %d" %
           (s["export_count"], s["exports_that_are_function_entries"], s["vtable_slot_count"]))
+    print("  functions that never return: %d" % s["noreturn_count"])
     top = list(s["mnemonic_histogram"].items())[:12]
     print("  top mnemonics: " + ", ".join("%s=%d" % kv for kv in top))
     print("wrote " + out)
