@@ -21,12 +21,16 @@ files or generated C.
 | Module map, hashes, game-folder check | done |
 | Census of all 27 modules (imports/exports/RTTI/opcodes) | done |
 | x86-32 → C lifter on MP2 binaries | `rlmfc.dll`: 1,370/1,400 real functions lifted after adding `int3`/`ud2` support; the remaining one is data decoded as code |
+| MMX / SSE / SSE2 / 3DNow! (driver, Bink, CRT math) | **done**: 814 instruction forms, each checked against results recorded from a real x86 CPU (`tests/test_lift_simd.py`) |
 | Loader (map/relocate/link all 27 images) | **done**: all images map at their assigned bases, 7,284 imports resolve, 904 become HLE stubs; `tests/test_loader.py` compares the mapped images with the PE files |
 | Full module lift (exe + engine + plugins + runtime) | **built**: 67,033 entries / 49 MB; all 27 DllMains run and the exe entry point executes |
 | Win32 / D3D8 / DirectSound / DirectInput HLE | ported and extended for MSVC 7.1 (SHLWAPI, locale, native mem*, dialog/menu); `docs/hle-coverage.md` is the current queue |
 | Metal renderer, SDL3 audio/input | reused from the Max Payne 1 project; D3D8 capture path unchanged |
-| Bink movies | planned (lift `binkw32` or decode with FFmpeg) |
-| Startup dialog bypass + launcher | planned |
+| Bink movies | the intro plays through the lifted `binkw32` (video into D3D8 textures, audio into DirectSound) |
+| Startup dialog | bypassed: the host seeds the saved video settings the game checks for |
+| First frames | the game runs its frame loop and exits cleanly (`--frames 3`); drawing a level is the current frontier |
+| C++ exceptions (`throw`/`catch`) | runtime dispatcher, continuation scan and `lift --dead-frames` are in place; not yet run end to end (see [exceptions](docs/exceptions.md)) |
+| Launcher / `.app` packaging | planned (`make-app.sh` is not yet wired to the full lift) |
 
 ## Quick start
 
@@ -60,17 +64,23 @@ MAXPAYNE2_DATA=/tmp/mp2-data ./build/mp2host "$MP2_GAME_DIR" \
 
 `make-app.sh` (not yet wired to the full lift) will produce `dist/Max Payne 2.app`.
 
+The tests that need no game files run anywhere with clang and capstone, including Linux:
+
+```bash
+.venv/bin/python -m unittest discover -s tests
+```
+
 ## Repository layout
 
 | Path | What it is |
 |---|---|
-| `mp2recomp/` | The MP2 configuration and command-line pipeline (`check`, `census`, `inventory`, `lift`, `doctor`). |
+| `mp2recomp/` | The MP2 configuration and command-line pipeline (`check`, `census`, `inventory`, `lift`, `continuations`, `doctor`). |
 | `lift/` | The x86-32 → C translator (`x86c.py`), function inventory, build driver and guest runtime. |
 | `host/` | `mp2host`: the native loader and the Win32/D3D8/DirectSound/DirectInput HLE layer. |
 | `render/`, `audio/` | Metal renderer for the D3D8 command stream, SDL3 mixer. |
 | `tools/` | Analysis, packaging and regression helpers. |
 | `docs/` | [Census](docs/census.md), [module map](docs/modules.md), [architecture](docs/architecture.md), [HLE coverage](docs/hle-coverage.md), [exceptions](docs/exceptions.md), [verification](docs/verification.md), [bring-up log](docs/bring-up.md). |
-| `tests/` | Pipeline, hash-check and lifter tests. |
+| `tests/` | Pipeline, hash-check and lifter tests; the lifter tests use synthetic code and small images compiled on the spot, not the game. |
 
 ## The module map
 

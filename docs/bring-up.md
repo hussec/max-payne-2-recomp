@@ -219,3 +219,62 @@ capture needs to expand it to BGRA) before a frame can be shown.
    are the software T&L path, needed once the game draws a level rather than the intro.
 3. **C++ exceptions.**  `RaiseException` still stops the host; the `throw`/`catch` path needs the
    `--dead-frames` build (`docs/exceptions.md`) now that setjmp no longer blocks the aux scan.
+
+## 2026-12-03 — the lifter, checked without the game
+
+This session ran on a Linux x86-64 machine with no game files and no macOS host, so it took the
+items of the frontier that can be proven on synthetic code.  None of it has been through a lift
+of the real modules yet; the next run on the Mac starts with a full re-lift.
+
+### SIMD against a real CPU
+
+Being on x86-64 turned out to be useful: the 32-bit encodings of MMX, SSE and SSE2 mean the same
+in 64-bit mode, so the machine's own CPU is the reference.  `tests/simd_harness.py` assembles 814
+instruction forms (every mnemonic the handlers accept, register and memory operands, mm and xmm),
+runs each natively on six random states and records the state after it in
+`tests/golden/simd.json`; the test lifts the same bytes, compiles the C and compares.  3DNow!
+has no hardware any more, so those forms are checked against a Python model of AMD's definitions
+(`pfrcp`/`pfrsqrt` exact, the Newton-Raphson steps `pfrcpit1`/`pfrsqit1`/`pfrcpit2` as moves,
+which is what an exact first step leaves for them to do).
+
+The first run of that test against the existing handlers: 301 forms rejected, 8 that did not
+compile, 87 accepted and wrong.  The wrong ones were the kind that does not crash — `addss`
+converting the source's bit pattern as an integer, packed float operations writing lane 0 only,
+`packuswb` saturating as unsigned input, `shufpd` shuffling 32-bit lanes, `movss`/`movsd` loads
+keeping the destination's upper lanes, `cvtsd2si` truncating instead of rounding.  The handlers
+were rewritten as tables over value helpers in `lift/runtime/simd.h`, and all 814 forms now match.
+Rounding follows the guest's MXCSR (`ldmxcsr`/`stmxcsr` are modelled), not the host's mode.
+
+The dead-flag pass also had a hole: the SSE2 spellings `movsd`/`cmpsd` share their mnemonics with
+the string instructions, so the pass took `movsd xmm, xmm` for a string move.  `x86c.flag_effect`
+now treats the register forms as flag-neutral.
+
+### Functions that never return
+
+`NORETURN_TARGETS` was 26 driver addresses found by hand.  The inventory now derives the set: a
+function none of whose paths reaches a return, and whose paths end in calls that do not return
+(or in tail jumps to such functions), is marked `"noreturn"`; the pass repeats until nothing new
+turns up, re-walking the callers so they stop at those calls, and `build.py` hands the marks to
+the translator.  It refuses anything it cannot prove — an unresolved indirect jump, an
+undecodable byte, or a function with a `try` block or an `__except`, since a catch can resume a
+function that has no reachable `ret`.  `functions.py --no-noreturn` gives the old walk.
+
+On a compiled test image (a throw helper, a wrapper, a switch whose default case calls the
+wrapper) the old walk ran from the wrapper through the padding into the next two functions and
+reported 364 bytes of code for 174; with the inference the four functions come out separately.
+
+### Exception tables
+
+See `docs/exceptions.md`: catch and unwind funclets are seeded from the `FuncInfo` records,
+continuations that the inventory also lists get the owner's frame bound, and
+`mp2recomp lift --dead-frames` builds its own continuation list.
+
+### What to look at on the next run
+
+1. `lifted.json` for `e2_d3d8_driver_mfc`: the 107 drops should fall to the functions with
+   genuinely unresolved jump tables.
+2. The per-module `functions that never return` and `C++ EH funclets` counts the inventory
+   prints, and whether any module's lifted count went *down* (a wrongly inferred no-return
+   function would cut its callers short; `--no-noreturn` on that module is the A/B switch).
+3. The intro and the first frames, which exercise Bink's MMX converters and the CRT's SSE2 math
+   through the rewritten handlers.

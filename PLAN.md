@@ -47,8 +47,12 @@ The hard constraints are the same as MP1's:
 - **Startup lift:** runtime + core + exe builds a 33,098-entry arm64 library in ~10 minutes.
   The first run reached `msvcr71`'s CRT start-up and found one missed internal helper; that is
   fixed by the CRT gap scan. The next run is the exe entry point with `--no-plugins`.
-- **Not yet done:** full plugin/driver/Bink lift, the D3D8 capture profile, the Bink movie
-  path, the startup-dialog bypass, and the `--dead-frames` exception pass.
+- **Since then** (details in `HANDOFF.md` and `docs/bring-up.md`): the full 27-module lift
+  builds, the startup dialog is bypassed, the Bink intro plays and the frame loop runs; the
+  lifter covers MMX/SSE/SSE2/3DNow! (tested against a real x86 CPU) and the inventory infers
+  no-return functions and seeds exception funclets.
+- **Not yet done:** drawing a level (the driver's software vertex path now lifts but has not
+  been run), the first `--dead-frames` exception run, input/audio beyond the intro, packaging.
 
 ## 2. What the Max Payne 2 binaries look like
 

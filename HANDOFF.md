@@ -39,14 +39,18 @@ lifter/runtime/host was vendored into `lift/` and `host/` under MIT (see `NOTICE
   spin calls, and the MSVC 7.1 FLS fallback. 403/905 stubs have handlers; the rest are listed in
   `docs/hle-coverage.md`.
 - **Exceptions:** `tools/continuations.py` scans MP2's FuncInfo/scope tables; 22 continuations are
-  in `lift/aux_continuations.txt` (core + exe). `--dead-frames` is opt-in. See
+  in `lift/aux_continuations.txt` (core + exe). `--dead-frames` is opt-in and regenerates the list
+  for the modules it lifts; `mp2recomp continuations` writes it for all 27. See
   `docs/exceptions.md`.
+- **SIMD:** `lift/ops_sse.py` + `lift/runtime/simd.h` cover MMX, SSE, SSE2 and all of 3DNow!
+  (814 forms), each checked against results recorded from a real x86 CPU.
 - **The game runs:** the startup dialog is gone, the engine creates the D3D8 device, loads JPEG
   and DXT textures, plays the Bink intro movie, draws, and runs the frame function `0x4028a0`
   in a loop; `--frames 3` exits cleanly through `ExitInstance` with no fault.  See
   `docs/bring-up.md`.
-- **Tests:** 18/18 pass with `MP2_GAME_DIR` set:
-  `python -m unittest discover -s tests -v`.
+- **Tests:** 32 tests, `python -m unittest discover -s tests -v`. 25 need no game files (they
+  ran on Linux x86-64 on 2026-12-03); the 7 that need `MP2_GAME_DIR` and the host were last
+  run on the Mac before that session's changes and must be run again there.
 - **Packaging** scripts exist (`make-app.sh`, `tools/package_app.sh`, `play.sh`), but the full
   plugin/driver lift is not done, so there is no playable `.app` yet.
 
@@ -62,6 +66,27 @@ every DllMain, calls the exe entry `0x4d34f0`, and the game:
    256x128 DXT1 textures, DirectSound buffer playing, 736 `Present`s in the first frame),
 4. enters the frame function `0x4028a0` and runs it: `--frames 3` ends with `WM_QUIT`,
    `ExitInstance` and exit code 0 (`HLE calls: 259,083,345 direct`).
+
+### 2026-12-03: lifter work done without the game (not yet run on the Mac)
+
+That session had no game files and no macOS host, so nothing below has been through a real lift
+or a run. **Re-lift everything first** (`mp2recomp lift --group all --clean`; it rewrites the
+inventories), then compare the drop counts in `lift-out/game/lifted.json` with the previous
+build and run `--frames 3` again.
+
+- **MMX/SSE/SSE2/3DNow! rewritten** (`lift/ops_sse.py`, `lift/runtime/simd.h`). The old handlers
+  rejected 301 of the 814 forms now tested, 8 produced C that did not compile and 87 were
+  accepted but wrong (`addss` and friends converted the source bits as an integer, packed float
+  operations overwrote lane 0, `packuswb` saturated the wrong way, `shufpd` used 32-bit lanes,
+  `movss`/`movsd` loads kept the upper lanes, `cvtsd2si` truncated). All 3DNow! forms are in,
+  memory operands included. If the intro or the textures looked right before, they came through
+  the forms that were already correct; anything that looked subtly wrong may be fixed.
+- **No-return functions are inferred** (`functions.infer_noreturn`): the inventory marks them
+  `"noreturn"`, walks stop at calls to them, and `build.py` feeds them to the translator. The 26
+  hand-listed driver helpers stay as seeds. Expect fewer driver drops from "jump table decoded
+  as code", and possibly different function counts in every module.
+- **Exception funclets are seeded from the FuncInfo tables** and continuations that are also
+  inventory entries get the right dead-frame bound (`docs/exceptions.md`).
 
 ### What got us here (2026-11-10)
 
@@ -81,21 +106,21 @@ every DllMain, calls the exe entry `0x4d34f0`, and the game:
 
 ### Next steps, in order
 
-1. **The capture/render path and DXT.**  `--capture DIR --capture-frames 0,1,2` writes MPD3
-   files, but `mpreplay` stops with `TEXTURE level overruns`: a texture record carries
-   `(w, h, pitch, size)` per level with `size = pitch * height`, which is four times too big for
-   a block-compressed level (its `pitch` counts 4x4 blocks).  Either expand DXT levels to BGRA
-   when the record is written (`host/hle_d3d8.c`, `hle_fast.c`) or teach `render/mprender.m`'s
-   `to_bgra`/`mpreplay` the DXT formats.
-2. **The driver's software T&L** still drops on 3DNow! memory operands (`pfmul mm, [mem]`,
-   `pfacc`, `pfrcp`, `pfrcpit1/2`, `pfrsqrt`, `pfrsqit1`) and a few unresolved jump tables
-   (107 dropped functions).  Needed to draw a level, not the intro.
-3. **C++ exceptions**: `RaiseException` stops the host; the `throw`/`catch` path needs the
-   `--dead-frames` build with the aux continuations (`docs/exceptions.md`), which setjmp no
-   longer blocks.
-4. **A general limitation to fix**: `NORETURN_TARGETS` (26 driver throw helpers) is a hand-written
-   list; a second pass in the inventory (a function with no reachable `ret` that calls a known
-   noreturn target is itself noreturn) would remove it and catch wrappers in other modules.
+1. **Re-lift and re-run** with the 2026-12-03 changes (above), and confirm the capture now
+   replays: DXT levels are expanded to BGRA when the record is written (`fde117c`), which was
+   also not run after it was written.
+2. **The driver's software T&L.**  Its 107 dropped functions were 3DNow! memory-operand forms
+   and jump tables behind no-return calls; both causes are addressed, so read the driver's
+   `dropped` list in `lifted.json` again.  What remains should be genuinely unresolved jump
+   tables.  The host's `cpuid` reports MMX/SSE/SSE2 and no 3DNow!, so the driver should pick
+   its SSE vertex path.  Needed to draw a level, not the intro.
+3. **C++ exceptions**: build with `mp2recomp lift --group all --dead-frames` and run to the
+   first `throw` (the first `R_File` error throws).  The runtime half is `lift/runtime/seh.c`;
+   the host binds it when msvcr71's frame handlers are lifted.  If a catch lands on an address
+   that is not in the table, `mp2recomp continuations` shows which funclet returned no
+   continuation.
+4. Then the plan's later milestones: a level on screen through the Metal renderer, input and
+   audio beyond the intro, the `.app` (`make-app.sh` is not wired to the full lift).
 
 ## Important addresses
 
@@ -124,6 +149,9 @@ export MP2_GAME_DIR="/Users/rushilv/Downloads/Max Payne 2 The Fall of Max Payne"
 .venv/bin/python -m mp2recomp check
 .venv/bin/python -m mp2recomp census
 .venv/bin/python -m mp2recomp lift --group runtime --group core --group exe
+.venv/bin/python -m mp2recomp lift --group all --clean            # the full 27-module library
+.venv/bin/python -m mp2recomp lift --group all --dead-frames      # with native throw/catch
+.venv/bin/python -m mp2recomp continuations                       # the continuation list alone
 make -C host
 MAXPAYNE2_DATA=/tmp/mp2data ./build/mp2host "$MP2_GAME_DIR" \
     --lib build-lift/liblifted_game.dylib --frames 3
@@ -143,6 +171,9 @@ writes the stub/handler list; `MP2HOST_VERBOSE=1` logs load/stub progress.
   game files, generated C or the dylibs.
 
 ## Recent commits
+
+2026-12-03: `23185b8` SIMD rewrite + CPU-checked tests, `7539e08` no-return inference,
+`a62616a` exception funclets/continuations; before that `fde117c` DXT levels in the capture.
 
 SSE2 + frame loop: `host` D3D8 `GetDevice`/`CopyRects`, the SSE2 CRT math, native
 `setjmp`/`longjmp`; older: `03501de` psraw/packuswb, `315fb8e` binkw32 memcpy binding,
