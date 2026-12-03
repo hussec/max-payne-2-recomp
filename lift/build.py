@@ -209,8 +209,12 @@ def lift_set(image, entries, aux=()):
     translation is ok with the final set as known_entries; dropped = {va: [reason, ...]}.
     aux: continuation entries (x86c.DEAD_FRAMES), lifted after the set is stable with the set as known_entries but never
     known themselves, so no lifted code reaches them by a direct call or jump (a jump inside the function that owns one
-    stays a goto): only lift_jump/lift_call find them, through the table."""
-    kept, dropped = _lift_main(image, entries)
+    stays a goto): only lift_jump/lift_call find them, through the table.
+    A continuation that is also one of the entries (the inventory lists it when a relocation marks its address, as
+    for the `mov eax, offset continuation` of a catch funclet) stays known, but is lifted with the continuation's
+    frame bound: it runs in its owner's frame whether a transfer or the owner's own fall-through entered it."""
+    aux = frozenset(aux)
+    kept, dropped = _lift_main(image, entries, aux)
     known = frozenset(kept)
     for va in sorted(set(aux) - set(kept)):
         try:
@@ -225,7 +229,7 @@ def lift_set(image, entries, aux=()):
     return kept, dropped
 
 
-def _lift_main(image, entries):
+def _lift_main(image, entries, aux=frozenset()):
     todo = set(entries)
     dropped = {}
     while True:
@@ -233,7 +237,7 @@ def _lift_main(image, entries):
         kept, bad = {}, {}
         for va in sorted(todo):
             try:
-                res = lift_function(image, va, known)
+                res = lift_function(image, va, known, aux=va in aux)
             except Exception as ex:          # a bad input must not stop the whole build
                 bad[va] = ["translator exception: %s" % ex]
                 continue

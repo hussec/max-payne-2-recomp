@@ -969,6 +969,64 @@ def _funcinfo_tries(img, stub):
     return tries if magic in EH_MAGICS else None
 
 
+def _funcinfo(img, va):
+    """(maxState, pUnwindMap, nTryBlocks, pTryBlockMap) of the C++ EH FuncInfo at va, or None when va does not
+    hold one (the magic number, and counts that are small enough to be counts)."""
+    head = img.read(va, 20)
+    if not head or len(head) < 20:
+        return None
+    magic, max_state, p_unwind, n_try, p_try = struct.unpack("<IIIII", head)
+    if magic not in EH_MAGICS or max_state > 0x4000 or n_try > 0x1000:
+        return None
+    return max_state, p_unwind, n_try, p_try
+
+
+def _stub_funcinfo(img, rec):
+    """The FuncInfo address a frame-handler stub passes on (`mov eax, offset FuncInfo; jmp __CxxFrameHandler`,
+    after a cookie check when the function has one), or None when rec is not such a stub."""
+    if rec["size"] > 64 or not rec["blocks"]:
+        return None
+    lo = rec["blocks"][0]["start"]
+    code = img.read(lo, rec["blocks"][0]["end"] - lo) or b""
+    at = code.find(b"\xb8")
+    while 0 <= at <= len(code) - 5:
+        info = struct.unpack_from("<I", code, at + 1)[0]
+        if _funcinfo(img, info) is not None:
+            return info
+        at = code.find(b"\xb8", at + 1)
+    return None
+
+
+def eh_funclets(img, recs):
+    """The code the C++ runtime calls by address, read from the FuncInfo of every frame-handler stub among
+    recs: the unwind-map actions (destructor calls) and the catch handlers of the try map.  Nothing calls or
+    jumps to them directly, and in an image without relocations nothing marks their addresses in the tables
+    as pointers, so the inventory seeds them from here; they must be lifted entries for a throw to work."""
+    def u32s(va, n):
+        b = img.read(va, 4 * n) if va else None
+        return struct.unpack("<%dI" % n, b) if b and len(b) == 4 * n else None
+
+    out = set()
+    for rec in recs.values():
+        info = _stub_funcinfo(img, rec)
+        if info is None:
+            continue
+        max_state, p_unwind, n_try, p_try = _funcinfo(img, info)
+        for st in range(max_state):
+            ent = u32s(p_unwind + 8 * st, 2)                 # {toState, action}
+            if ent and ent[1]:
+                out.add(ent[1])
+        for t in range(n_try):
+            ent = u32s(p_try + 20 * t, 5)                    # {tryLow, tryHigh, catchHigh, nCatches, pHandlerArray}
+            if not ent or ent[3] > 0x100:
+                continue
+            for h in range(ent[3]):
+                handler = u32s(ent[4] + 16 * h, 4)           # {adjectives, pType, dispCatchObj, addressOfHandler}
+                if handler and handler[3]:
+                    out.add(handler[3])
+    return {va for va in out if img.is_code(va)}
+
+
 def _may_catch(img, rec):
     """True if the function may resume after an exception thrown inside it: a C++ try block (its FuncInfo
     has a try map) or a structured __try (_except_handler*).  Such a function can return although no path
@@ -1023,7 +1081,7 @@ def fixed_point_noreturn(img, known, cache):
             del cache[e]
 
 
-def inventory(path, base=None, gap=True, noreturn=True):
+def inventory(path, base=None, gap=True, noreturn=True, eh=True):
     img = Image(path, base)
     converge = fixed_point_noreturn if noreturn else fixed_point
     exports = img.export_entries()
@@ -1046,10 +1104,12 @@ def inventory(path, base=None, gap=True, noreturn=True):
     # or a ret) are added only once the address-taken set is stable. They accumulate, as before:
     # their presence changes tail-call detection, so they are never dropped. After each batch the
     # address-taken set is re-converged.
-    at_all, gap_found = set(), set()
+    # C++ EH funclets (eh_funclets) are seeded once that set is stable and before the gap scan, so
+    # that the scan does not report them as unreferenced code; they accumulate too.
+    at_all, gap_found, eh_found = set(), set(), set()
     cache = {}  # analyze_cached results, shared by every round
     for _ in range(MAX_ROUNDS):
-        known = seeds | at_all | gap_found
+        known = seeds | at_all | gap_found | eh_found
         recs = converge(img, known, cache)
         if has_base_relocs(img.pe):
             new_at = address_taken_entries(img, recs)
@@ -1058,23 +1118,30 @@ def inventory(path, base=None, gap=True, noreturn=True):
         if new_at != at_all:
             at_all = new_at
             continue
+        new_eh = eh_funclets(img, recs) - known if eh else set()
+        if new_eh:
+            eh_found |= new_eh
+            continue
         if not gap:
             break
         strict = not has_base_relocs(img.pe)
         anchors = sorted(e for e in recs if e not in gap_found) if strict else ()
-        gaps = gap_scan(img, recs, known, cache, strict, anchors) - seeds - at_all - gap_found
+        gaps = gap_scan(img, recs, known, cache, strict, anchors) - seeds - at_all - gap_found - eh_found
         if not gaps:
             break
         gap_found |= gaps
     else:
         raise RuntimeError("function inventory did not converge in %d rounds" % MAX_ROUNDS)
 
+    funclets = eh_funclets(img, recs) if eh else set()
     functions = []
     for e in sorted(recs):
         r = recs[e]
         r["names"] = sorted(labels.get(e, []))
         r["gap_scan"] = e in gap_found
         r["address_taken"] = e in at_all
+        if e in funclets:
+            r["eh_funclet"] = True          # called by the C++ runtime: a real entry however it was found
         if e in img.noreturn:
             r["noreturn"] = True
         functions.append(r)
@@ -1426,6 +1493,7 @@ def build_output(img, exports, functions, slots, entry_va):
         "exports_that_are_function_entries": sum(1 for _, _, va in exports if va in fentries),
         "address_taken_count": sum(1 for f in functions if f["address_taken"]),
         "noreturn_count": sum(1 for f in functions if f.get("noreturn")),
+        "eh_funclet_count": sum(1 for f in functions if f.get("eh_funclet")),
         "vtable_slot_count": len(slots),
         "entry_point": "0x%x" % entry_va,
     }
@@ -1459,7 +1527,7 @@ def main():
            s["jump_table_count"]))
     print("  exports: %d (function entries: %d)   vtable slots: %d" %
           (s["export_count"], s["exports_that_are_function_entries"], s["vtable_slot_count"]))
-    print("  functions that never return: %d" % s["noreturn_count"])
+    print("  functions that never return: %d   C++ EH funclets: %d" % (s["noreturn_count"], s["eh_funclet_count"]))
     top = list(s["mnemonic_histogram"].items())[:12]
     print("  top mnemonics: " + ", ".join("%s=%d" % kv for kv in top))
     print("wrote " + out)

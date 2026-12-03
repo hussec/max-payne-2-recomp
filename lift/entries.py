@@ -8,8 +8,8 @@ import re
 
 def function_entries(inventory_path, patchable=True):
     """The entries of a function inventory (lift/functions.py) that are real function entries: every entry that is not
-    a gap-scan find, the gap-scan finds that another function calls, and the address-taken ones (a code pointer in the
-    image refers to them). A gap-scan find can be a label inside another function (reached by a jump, or as an SEH
+    a gap-scan find, the gap-scan finds that another function calls, the address-taken ones (a code pointer in the
+    image refers to them) and the C++ EH funclets ("eh_funclet": the runtime calls them by address). A gap-scan find can be a label inside another function (reached by a jump, or as an SEH
     continuation): entering it does not mean a call, and patching it would overwrite code of the function it sits in.
     Inventories that predate "address_taken" count as not address-taken. Returns a set of va.
     patchable: leave out the entries whose 5-byte patch would overlap another function's code (below). The emulator's
@@ -25,7 +25,8 @@ def function_entries(inventory_path, patchable=True):
         for key in ("calls", "tail_calls"):
             called.update(va_of(x) for x in f.get(key, []))
     real = {va_of(f["entry"]) for f in inv["functions"]
-            if not f.get("gap_scan") or va_of(f["entry"]) in called or f.get("address_taken", False)}
+            if not f.get("gap_scan") or va_of(f["entry"]) in called or f.get("address_taken", False)
+            or f.get("eh_funclet", False)}
     if not patchable:
         return real
     # An entry whose 5 patched bytes overlap code of another function (an address-taken label, or a seed the linear

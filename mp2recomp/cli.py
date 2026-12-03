@@ -1,4 +1,4 @@
-"""`python -m mp2recomp`: check, census, inventory, lift, doctor."""
+"""`python -m mp2recomp`: check, census, inventory, lift, continuations, doctor."""
 from __future__ import annotations
 
 import argparse
@@ -13,7 +13,7 @@ from . import __version__, hooks
 from .check import check_game
 from .census import run_census
 from .inventory import run_inventory
-from .lift import build, default_lib
+from .lift import AUX_FILE, build, continuations, default_lib
 from .modules import ALL_GROUPS, GROUPS, MODULES, ROOT, find_game_dir, modules_in
 
 
@@ -83,6 +83,17 @@ def cmd_lift(args) -> int:
         print(e, file=sys.stderr)
         return 3
     print("built %s" % lib)
+    return 0
+
+
+def cmd_continuations(args) -> int:
+    try:
+        out = continuations(args.game, modules_in(args.group or ["all"]),
+                            out=Path(args.out) if args.out else None, refresh=args.refresh)
+    except FileNotFoundError as e:
+        print(e, file=sys.stderr)
+        return 3
+    print("wrote %s" % out)
     return 0
 
 
@@ -189,11 +200,21 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--entries", default="real")
     p.add_argument("--clean", action="store_true")
     p.add_argument("--dead-frames", action="store_true",
-                   help="lift non-local transfers (exceptions/longjmp); needs lift/aux_continuations.txt")
+                   help="lift non-local transfers (C++ exceptions, __except): scans the lifted modules for "
+                        "continuation entries first (lift-out/aux_continuations.txt)")
     p.add_argument("--no-dead-frames", action="store_true", help="(default) disable non-local transfers")
     p.add_argument("--no-entry-hook", action="store_true", help="do not hook the frame function")
     p.add_argument("--keep-emulated", default=None, help="comma-separated hex VAs")
     p.set_defaults(func=cmd_lift)
+
+    p = sub.add_parser("continuations",
+                       help="scan the modules' exception tables and write the continuation entries")
+    _add_game(p)
+    p.add_argument("--group", action="append", choices=list(GROUPS) + ["all"], default=None,
+                   help="default: all")
+    p.add_argument("--out", default=None, help="default: %s" % AUX_FILE.relative_to(ROOT))
+    p.add_argument("--refresh", action="store_true", help="write the inventories again first")
+    p.set_defaults(func=cmd_continuations)
 
     p = sub.add_parser("doctor", help="check the toolchain and the game files")
     _add_game(p)

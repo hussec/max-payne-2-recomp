@@ -6,12 +6,12 @@ often a jump table.  Needs capstone, not the game.
 """
 import json
 import os
-import shutil
 import struct
-import subprocess
 import sys
 import tempfile
 import unittest
+
+import pe_build
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lift"))
@@ -267,10 +267,7 @@ __declspec(noinline) int pick(int x) {
 }
 int __stdcall entry(void *a, int b, void *c) { return pick(b) + printf("x"); }
 """
-PE_TOOLS = ("clang", "lld-link", "llvm-dlltool")
-
-
-@unittest.skipUnless(functions and all(shutil.which(t) for t in PE_TOOLS), "needs capstone, pefile, " + ", ".join(PE_TOOLS))
+@unittest.skipUnless(functions and pe_build.available(), "needs capstone, pefile, " + ", ".join(pe_build.TOOLS))
 class PeInventoryTests(unittest.TestCase):
     """The whole inventory on a real (tiny) PE: a throw helper, a wrapper of it, and a switch whose default
     case calls the wrapper.  Nothing follows those calls but padding and the next function."""
@@ -279,19 +276,7 @@ class PeInventoryTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
-        d = cls.tmp.name
-        with open(os.path.join(d, "t.c"), "w") as fh:
-            fh.write(PE_SOURCE)
-        with open(os.path.join(d, "m.def"), "w") as fh:
-            fh.write("LIBRARY MSVCR71.dll\nEXPORTS\n_CxxThrowException@8\nprintf\n")
-        for cmd in (["llvm-dlltool", "-m", "i386", "-d", "m.def", "-l", "m.lib", "-k"],
-                    ["clang", "--target=i686-pc-windows-msvc", "-O1", "-c", "t.c", "-o", "t.obj"],
-                    ["lld-link", "/nologo", "/dll", "/entry:entry@12", "/nodefaultlib", "/out:t.dll",
-                     "/base:0x10000000", "t.obj", "m.lib"]):
-            r = subprocess.run(cmd, cwd=d, capture_output=True, text=True)
-            if r.returncode:
-                raise unittest.SkipTest("cannot build the test PE: %s" % (r.stderr or r.stdout)[-300:])
-        cls.dll = os.path.join(d, "t.dll")
+        cls.dll = pe_build.build(cls.tmp.name, "t.dll", PE_SOURCE)
 
     def _inventory(self, noreturn):
         img, exports, funcs, slots, entry = functions.inventory(self.dll, 0x10000000, noreturn=noreturn)

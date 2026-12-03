@@ -5,7 +5,7 @@ A continuation is an address a non-local transfer lands on with a new ESP/EBP: i
 table, never a direct target). Funclets are code the runtime calls by address; they must be lifted entries.
 
   setjmp     the return point of each call to _setjmp/_setjmp3 (longjmp resumes there)
-  catch      MSVC C++ EH: each `mov eax, FuncInfo; jmp __CxxFrameHandler` stub gives a FuncInfo (magic 0x19930520);
+  catch      MSVC C++ EH: each `mov eax, FuncInfo; jmp __CxxFrameHandler` stub gives a FuncInfo (magic 0x1993052x);
              its try map gives the catch funclets, and each funclet returns its continuation in eax
              (`mov eax, imm32` ... `ret`, the address _JumpToContinuation jumps to)
   except     SEH _except_handler3: `push scopetable; push _except_handler3` in a prologue; scope entries
@@ -32,7 +32,8 @@ from capstone.x86 import X86_OP_IMM, X86_OP_MEM     # noqa: E402
 import x86c                                         # noqa: E402
 from functions import NORETURN                      # noqa: E402
 
-EH_MAGIC = 0x19930520
+EH_MAGICS = (0x19930520, 0x19930521, 0x19930522)        # FuncInfo: VC6/7.x, VC8 (ESTypeList), VC8+ (EHFlags)
+FRAME_HANDLERS = {"__CxxFrameHandler", "__CxxFrameHandler2", "__CxxFrameHandler3"}
 _MD = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
 _MD.detail = True
 
@@ -142,10 +143,11 @@ def funclet_returns(img, va, slots=None, direct=None, limit=2000):
 
 def scan(path, inv_path):
     img = x86c.PEImage(path)
-    inv = json.load(open(inv_path))
+    with open(inv_path) as fh:
+        inv = json.load(fh)
     entries = {int(f["entry"], 16) for f in inv["functions"]}
-    slots, direct = import_targets(img, {"_setjmp", "_setjmp3", "__CxxFrameHandler", "_except_handler3",
-                                         "RtlUnwind"} | NORETURN)
+    slots, direct = import_targets(img, {"_setjmp", "_setjmp3", "_except_handler3", "RtlUnwind"}
+                                   | FRAME_HANDLERS | NORETURN)
     res = {k: set() for k in ("setjmp", "catch", "except", "unwind")}
     funclets = {k: set() for k in ("catch", "unwind_action", "filter", "finally")}
     funcinfos, scopetables = set(), set()
@@ -161,12 +163,12 @@ def scan(path, inv_path):
                 res["setjmp"].add(ins.address + ins.size)
             elif t == "RtlUnwind":
                 res["unwind"].add(ins.address + ins.size)
-        elif m == "jmp" and call_target(img, ins, slots, direct) == "__CxxFrameHandler":
+        elif m == "jmp" and call_target(img, ins, slots, direct) in FRAME_HANDLERS:
             prev = insns[k - 1] if k else None
             if prev is not None and prev.mnemonic == "mov" and prev.op_str.startswith("eax, ") \
                     and prev.operands[1].type == X86_OP_IMM:
                 fi = prev.operands[1].imm & 0xFFFFFFFF
-                if u32(img, fi) == EH_MAGIC:
+                if u32(img, fi) in EH_MAGICS:
                     funcinfos.add(fi)
         elif m == "push" and ins.operands and ins.operands[0].type == X86_OP_IMM:
             # push scopetable ; push offset _except_handler3 (the handler pushed through a thunk or its address)
