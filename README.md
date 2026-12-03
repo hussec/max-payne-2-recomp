@@ -28,7 +28,7 @@ files or generated C.
 | Metal renderer, SDL3 audio/input | reused from the Max Payne 1 project; D3D8 capture path unchanged |
 | Bink movies | the intro plays through the lifted `binkw32` (video into D3D8 textures, audio into DirectSound) |
 | Startup dialog | bypassed: the host seeds the saved video settings the game checks for |
-| First frames | the game runs its frame loop and exits cleanly (`--frames 3`); drawing a level is the current frontier |
+| First frames | the game runs its frame loop and exits cleanly (`--frames 3`); a captured frame replays as the main menu. Drawing a level is the current frontier |
 | C++ exceptions (`throw`/`catch`) | runtime dispatcher, continuation scan and `lift --dead-frames` are in place; not yet run end to end (see [exceptions](docs/exceptions.md)) |
 | Launcher / `.app` packaging | planned (`make-app.sh` is not yet wired to the full lift) |
 

@@ -106,9 +106,10 @@ build and run `--frames 3` again.
 
 ### Next steps, in order
 
-1. **Re-lift and re-run** with the 2026-12-03 changes (above), and confirm the capture now
-   replays: DXT levels are expanded to BGRA when the record is written (`fde117c`), which was
-   also not run after it was written.
+1. **Re-lift and re-run** with the 2026-12-03 changes (above), and check that a captured frame
+   still replays as it did after `fde117c` (DXT levels expanded to BGRA in the capture):
+   `--capture DIR --capture-frames 0,1,2`, then `mpreplay frame_002.mpd3 out.png` rendered the
+   main menu (12 draws, 2560x1600).
 2. **The driver's software T&L.**  Its 107 dropped functions were 3DNow! memory-operand forms
    and jump tables behind no-return calls; both causes are addressed, so read the driver's
    `dropped` list in `lifted.json` again.  What remains should be genuinely unresolved jump
